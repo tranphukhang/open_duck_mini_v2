@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import math
 import time
+from threading import Lock
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -24,6 +25,120 @@ CASE_NAMES = {
     "gravity_compensation": "Gravity Compensation",
     "gravity_wrench_compensation": "Gravity & Wrench Compensation",
 }
+
+
+# Keyboard push: W = +world X, A = +world Y.
+PUSH_FORCE = 5.0          # N
+PUSH_DURATION = 0.12      # seconds of simulation time
+PUSH_ARROW_LENGTH = 0.12 # m, visualization only
+
+
+class KeyboardPush:
+    """One non-overlapping force pulse per accepted key event.
+
+    The viewer callback runs on another thread; it only requests a push.
+    All physics and scene modifications stay on the simulation thread.
+    """
+
+    def __init__(self, model, base_id, physics_dt):
+        self.model = model
+        self.base_id = int(base_id)
+        self.dt = float(physics_dt)
+        ticks = PUSH_DURATION / self.dt
+        self.nsteps = int(round(ticks))
+        if self.nsteps < 1 or not math.isclose(ticks, self.nsteps, rel_tol=1e-9, abs_tol=1e-8):
+            raise ValueError("PUSH_DURATION must be an integer multiple of physics dt")
+        self.lock = Lock()
+        self.pending = None
+        self.remaining = 0
+        self.enabled = True
+        self.force = np.zeros(3, dtype=np.float64)
+        self.zero_torque = np.zeros(3, dtype=np.float64)
+        self.generalized = np.zeros(model.nv, dtype=np.float64)
+        self.saved_qfrc = np.zeros(model.nv, dtype=np.float64)
+        self.start_time = 0.0
+        self.events = []
+
+    def key_callback(self, keycode):
+        # GLFW key codes for letters are uppercase ASCII. Accept lowercase too.
+        if keycode in (ord("W"), ord("w")):
+            direction = "W"
+        elif keycode in (ord("A"), ord("a")):
+            direction = "A"
+        else:
+            return
+        with self.lock:
+            if self.enabled and self.pending is None and self.remaining == 0:
+                self.pending = direction
+
+    def step(self, data):
+        """Advance exactly one physics step, applying the current pulse if any."""
+        started = None
+        with self.lock:
+            if self.remaining == 0 and self.pending is not None:
+                started = self.pending
+                self.pending = None
+                self.remaining = self.nsteps
+                self.force[:] = (PUSH_FORCE, 0., 0.) if started == "W" else (0., PUSH_FORCE, 0.)
+                self.start_time = float(data.time)
+                self.events.append((self.start_time, started))
+            active = self.remaining > 0
+        if started is not None:
+            axis = "+X" if started == "W" else "+Y"
+            print(f"[PUSH] t={self.start_time:.4f} s | {started}: {axis}, "
+                  f"{PUSH_FORCE:g} N, {PUSH_DURATION:g} s")
+        if not active:
+            mujoco.mj_step(self.model, data)
+            return
+
+        # Refresh positional kinematics at current qpos before evaluating the
+        # whole-robot CoM and the Jacobian. mj_step will compute full dynamics.
+        mujoco.mj_kinematics(self.model, data)
+        mujoco.mj_comPos(self.model, data)
+        point = data.subtree_com[self.base_id].copy()
+        self.generalized.fill(0.0)
+        mujoco.mj_applyFT(self.model, data, self.force, self.zero_torque,
+                          point, self.base_id, self.generalized)
+        # Add only our own generalized force for this physics step; preserve
+        # unrelated forces and restore even on exception.
+        self.saved_qfrc[:] = data.qfrc_applied
+        data.qfrc_applied[:] += self.generalized
+        try:
+            mujoco.mj_step(self.model, data)
+        finally:
+            data.qfrc_applied[:] = self.saved_qfrc
+        with self.lock:
+            self.remaining -= 1
+            if self.remaining == 0:
+                self.force.fill(0.0)
+
+    def draw(self, viewer, data):
+        """Draw only while the pulse is active. Caller holds viewer.lock()."""
+        scene = viewer.user_scn
+        if scene is None:
+            return
+        # This runner owns user_scn and adds no other custom geometry.
+        scene.ngeom = 0
+        if self.remaining <= 0 or scene.maxgeom < 1:
+            return
+        start = np.asarray(data.subtree_com[self.base_id], dtype=np.float64).copy()
+        end = start + PUSH_ARROW_LENGTH * self.force / PUSH_FORCE
+        rgba = np.array([1., .15, .12, 1.] if self.force[0] > 0
+                        else [.12, .45, 1., 1.], dtype=np.float32)
+        arrow = scene.geoms[0]
+        mujoco.mjv_initGeom(arrow, mujoco.mjtGeom.mjGEOM_ARROW,
+                            np.zeros(3), np.zeros(3), np.eye(3).ravel(), rgba)
+        mujoco.mjv_connector(arrow, mujoco.mjtGeom.mjGEOM_ARROW,
+                            0.008, start, end)
+        scene.ngeom = 1
+
+    def stop(self):
+        """Disable requests and cancel a partial pulse when the run ends."""
+        with self.lock:
+            self.enabled = False
+            self.pending = None
+            self.remaining = 0
+            self.force.fill(0.0)
 
 
 def find_mjcf(xml_path: str | None) -> Path:
@@ -60,7 +175,12 @@ def parse_args(mode: CompensationMode, argv: list[str] | None = None):
     parser.add_argument("--vy", type=float, default=0.0, help="Van toc Y dat [m/s]")
     parser.add_argument("--speed", type=float, default=1.0, help="Toc do xem: 1=real time")
     parser.add_argument("--xml", type=str, default=None, help="Duong dan toi MJCF scene")
-    parser.add_argument("--follow-camera", action="store_true", help="Camera theo robot theo X")
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument("--follow-camera", dest="follow_camera", action="store_true",
+                        help="Camera theo robot theo X/Y (mac dinh)")
+    camera.add_argument("--no-follow-camera", dest="follow_camera", action="store_false",
+                        help="Giu tam camera co dinh")
+    parser.set_defaults(follow_camera=True)
     parser.add_argument("--exit-on-finish", action="store_true", help="Dong viewer ngay khi mo phong xong, sau do ve plot")
     parser.add_argument("--no-gui", action="store_true", help="Khong mo MuJoCo Viewer")
     parser.add_argument("--no-plot", action="store_true", help="Khong ghi va hien thi do thi")
@@ -107,10 +227,12 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     print(f"Compensation mode: {controller.compensation_mode}, gain={config.load_gain:.2f}")
     print("=" * 65)
 
+    push = None if args.no_gui else KeyboardPush(model, base_id, physics_dt)
     viewer_ctx = nullcontext(None)
     if not args.no_gui:
         from mujoco import viewer as mj_viewer
-        viewer_ctx = mj_viewer.launch_passive(model, data)
+        print("Keyboard push: W = +X (red), A = +Y (blue), 5 N / 0.12 s")
+        viewer_ctx = mj_viewer.launch_passive(model, data, key_callback=push.key_callback)
 
     num_valid = num_run = 0
     com_xy_err_squared = 0.0
@@ -127,6 +249,8 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
                 viewer.cam.elevation = -20.0
                 viewer.cam.distance = 1.0
                 viewer.cam.lookat[:] = [0.0, 0.0, 0.17]
+                if args.follow_camera:
+                    viewer.cam.lookat[:2] = data.xpos[base_id, :2]
             viewer.sync()
 
         for _ in range(cycles):
@@ -143,7 +267,10 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
             # Hold the same joint-position command throughout the physics substeps.
             data.ctrl[act_ids] = q_target
             for _ in range(nsub):
-                mujoco.mj_step(model, data)
+                if push is None:
+                    mujoco.mj_step(model, data)
+                else:
+                    push.step(data)
             if not (np.isfinite(data.qpos).all() and np.isfinite(data.qvel).all()):
                 raise FloatingPointError("Trang thai MuJoCo khong huu han")
 
@@ -174,9 +301,10 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
             num_run += 1
 
             if viewer is not None and viewer.is_running():
-                if args.follow_camera:
-                    with viewer.lock():
-                        viewer.cam.lookat[0] = float(data.xpos[base_id, 0])
+                with viewer.lock():
+                    if args.follow_camera:
+                        viewer.cam.lookat[:2] = data.xpos[base_id, :2]
+                    push.draw(viewer, data)
                 viewer.sync()
                 sleep_s = config.dt / args.speed - (time.perf_counter() - wall_start)
                 if sleep_s > 0:
@@ -188,6 +316,14 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
                 last_report = sec
                 print(f"t={elapsed:5.2f} s | base z={data.xpos[base_id, 2]:.3f} m | "
                       f"CoM XY err={np.linalg.norm(err):.4f} m | max dQ load={max_delta_q_deg:.3f} deg")
+
+        if push is not None:
+            push.stop()
+            if viewer is not None and viewer.is_running():
+                with viewer.lock():
+                    push.draw(viewer, data)
+                viewer.sync()
+            print(f"Keyboard pushes started: {len(push.events)}")
 
         if num_run:
             print(f"\n--- Summary: {case_name} ---")
