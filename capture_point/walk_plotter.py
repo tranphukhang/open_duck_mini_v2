@@ -64,6 +64,9 @@ class WalkPlotData:
     contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}/{P}, N; L,R
     total_force_pred: np.ndarray     # (T,3), predicted total GRF in {P}, N
     total_force_actual: np.ndarray   # (T,3), actual total foot-ground GRF, N
+    friction_limit_actual: np.ndarray # (T,2), sum of mu_j * normal_force_j, N
+    contact_friction_ratio_max: np.ndarray # (T,2), max local cone utilization, NaN unloaded
+    contact_slip_speed_max: np.ndarray # (T,2), max loaded point tangent speed, m/s
     valid: np.ndarray                # (T,), controller validity flag
     compensation_mode: np.ndarray    # (T,), mode for each recorded sample
     cp_time: np.ndarray              # (T,), controller time before physics, s
@@ -124,6 +127,21 @@ class WalkPlotter:
         if self.floor_geom_id < 0 or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2:
             raise ValueError("Expected floor and two named foot collision geoms")
         self.zmp_min_normal_force = 0.05  # N; ignore near-zero denominator
+        # Figure 10: current MJCF has dynamically generated, isotropic
+        # elliptic contacts, condim=3, and a horizontal stationary floor.
+        # Nominal predicted cone uses geom priority / default max mixing.
+        # Actual cone uses contact.friction from the solver, not this estimate.
+        self.friction_min_point_load = 0.05  # N; exclude unloaded points in ratios/speed
+        self.slip_speed_reference = 0.01    # m/s, diagnostic reference only
+        floor_priority = int(model.geom_priority[self.floor_geom_id])
+        floor_mu = float(model.geom_friction[self.floor_geom_id, 0])
+        mu = []
+        for gid in foot_ids:
+            priority = int(model.geom_priority[gid])
+            foot_mu = float(model.geom_friction[gid, 0])
+            mu.append(foot_mu if priority > floor_priority else
+                      floor_mu if priority < floor_priority else max(floor_mu, foot_mu))
+        self.friction_mu_pred = np.asarray(mu, dtype=np.float64)
 
         self.lipm_height = float(controller.lipm_height)
         self.omega = float(controller.capture_point.omega)
@@ -159,8 +177,13 @@ class WalkPlotter:
         yaw = np.arctan2(2.0 * (w*z + x*y), 1.0 - 2.0 * (y*y + z*z))
         return np.array([roll, pitch, yaw], dtype=np.float64)
 
-    def _measure_contact_world(self, data):
+    def _measure_contact_world(self, data, *, friction_diagnostics=False):
         """Return ZMP (xy in W), Fz, validity and per-foot GRF (L,R; 2x3).
+
+        When friction_diagnostics=True, append (per-foot friction limit,
+        maximum local friction ratio, maximum loaded point slip speed).
+        For current elliptic condim=3 contacts, efc_vel contains normal then
+        two tangent constraint velocities from the last physics evaluation.
 
         Sum all active contact forces on each foot, not just one contact point.
         Both feet with no active contacts have zero force, even if ZMP is NaN.
@@ -180,6 +203,11 @@ class WalkPlotter:
         foot_forces = np.zeros((2, 3), dtype=np.float64)
         total_moment = np.zeros(3, dtype=np.float64)
         wrench = np.zeros(6, dtype=np.float64)
+        limits = np.zeros(2, dtype=np.float64)
+        local_ratio = np.full(2, np.nan, dtype=np.float64)
+        slip_speed = np.full(2, np.nan, dtype=np.float64)
+        if friction_diagnostics and mujoco.mj_isPyramidal(model):
+            raise ValueError("Figure 10 requires the current elliptic contact cone")
         for cid in range(data.ncon):
             c = data.contact[cid]
             g1, g2 = int(c.geom1), int(c.geom2)
@@ -200,16 +228,39 @@ class WalkPlotter:
             moment = sign * (R_wc @ wrench[3:])
             foot_forces[foot_index] += force
             total_moment += np.cross(np.asarray(c.pos, dtype=float) - origin, force) + moment
+            if friction_diagnostics:
+                if int(c.dim) != 3:
+                    raise ValueError("Figure 10 requires condim=3 foot-floor contacts")
+                mu1, mu2 = np.asarray(c.friction[:2], dtype=np.float64)
+                if not (np.isfinite([mu1, mu2]).all() and mu1 > 0.0 and
+                        np.isclose(mu1, mu2, rtol=1e-6, atol=1e-9)):
+                    raise ValueError("Figure 10 requires positive isotropic sliding friction")
+                # In MuJoCo contact coordinates, wrench[0] is normal force.
+                # For a flat floor, its magnitude equals the upward load.
+                if not np.allclose(sign * R_wc[:, 0], [0., 0., 1.], atol=1e-6):
+                    raise ValueError("Figure 10 requires upward floor reaction normals")
+                fn = max(float(wrench[0]), 0.0)
+                limits[foot_index] += mu1 * fn
+                if fn >= self.friction_min_point_load:
+                    rho = float(np.linalg.norm(wrench[1:3]) / (mu1 * fn))
+                    adr = int(c.efc_address)
+                    # Constraint relative velocity J*qvel, expressed in the
+                    # elliptic contact frame at the last physics evaluation.
+                    vt = float(np.linalg.norm(data.efc_vel[adr+1:adr+3]))
+                    local_ratio[foot_index] = np.fmax(local_ratio[foot_index], rho)
+                    slip_speed[foot_index] = np.fmax(slip_speed[foot_index], vt)
 
         total_force = foot_forces.sum(axis=0)
         fz = float(total_force[2])
         if not np.isfinite(foot_forces).all() or not np.isfinite(total_moment).all():
             raise FloatingPointError("Non-finite contact wrench")
         valid = fz > self.zmp_min_normal_force
-        if not valid:
-            return np.full(2, np.nan), fz, False, foot_forces
-        zmp = np.array([-total_moment[1], total_moment[0]]) / fz
-        return zmp, fz, True, foot_forces
+        zmp = (np.array([-total_moment[1], total_moment[0]]) / fz
+               if valid else np.full(2, np.nan))
+        result = (zmp, fz, valid, foot_forces)
+        if friction_diagnostics:
+            return (*result, limits, local_ratio, slip_speed)
+        return result
 
     def _measure_zmp_world(self, data):
         # Compatibility with the previous private helper; record() uses the
@@ -255,7 +306,9 @@ class WalkPlotter:
 
         # P and W axes are parallel in the current controller. Apply exactly
         # the same horizontal translation used to anchor the actual CoM.
-        zmp_world, ground_fz, zmp_valid, foot_forces = self._measure_contact_world(d)
+        (zmp_world, ground_fz, zmp_valid, foot_forces,
+         friction_limit, local_ratio, slip_speed) = self._measure_contact_world(
+             d, friction_diagnostics=True)
         anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
         zmp_actual = zmp_world + anchor_xy
 
@@ -291,6 +344,9 @@ class WalkPlotter:
             "contact_forces_actual": foot_forces,
             "total_force_pred": self._float_array(output.total_force_pred[i]),
             "total_force_actual": foot_forces.sum(axis=0),
+            "friction_limit_actual": friction_limit,
+            "contact_friction_ratio_max": local_ratio,
+            "contact_slip_speed_max": slip_speed,
             "valid": bool(output.valid[i].item()),
             "compensation_mode": str(output.compensation_mode),
             "cp_time": float(output.cp_time[i].item()),
@@ -305,6 +361,10 @@ class WalkPlotter:
                 continue
             if key in ("zmp_actual", "zmp_actual_world") and not zmp_valid:
                 continue  # deliberately undefined without sufficient support force
+            if key in ("contact_friction_ratio_max", "contact_slip_speed_max"):
+                if np.isinf(value).any():
+                    raise FloatingPointError(f"Infinite plot data: {key}")
+                continue  # NaN = no sufficiently loaded contact point
             if not np.isfinite(value).all():
                 raise FloatingPointError(f"Non-finite plot data: {key}")
         self._samples.append(sample)
@@ -531,7 +591,49 @@ class WalkPlotter:
                     ax.set_xlabel("")
         fig9.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9]
+        # Figure 10: per-foot friction feasibility and actual slip indicators.
+        # Actual resultant friction capacity = sum_j(mu_j * fn_j).
+        # Local maxima catch slip that can be hidden by force cancellation.
+        fig10, axes10 = plt.subplots(4, 2, figsize=(14, 11), sharex=True,
+                                    sharey="row", constrained_layout=False)
+        fig10.suptitle(f"{self.case_name} | Friction cone and contact slip diagnostics",
+                       fontweight="bold")
+        ft_pred = np.linalg.norm(a.contact_forces_pred[..., :2], axis=-1)
+        ft_actual = np.linalg.norm(a.contact_forces_actual[..., :2], axis=-1)
+        bound_pred = a.contact_forces_pred[..., 2] * self.friction_mu_pred[None, :]
+        for k, foot in enumerate(("Left foot", "Right foot")):
+            for row, ft, bound, label in (
+                    (0, ft_pred, bound_pred, "Predicted"),
+                    (1, ft_actual, a.friction_limit_actual, "Actual")):
+                ax = axes10[row, k]
+                ax.plot(t, ft[:, k], color="tab:blue" if row == 0 else "tab:orange",
+                        linewidth=1.3, label="Tangential resultant")
+                ax.plot(t, bound[:, k], color="black", linestyle="--",
+                        linewidth=1.2, label="Friction limit")
+                ax.fill_between(t, bound[:, k], ft[:, k],
+                                where=ft[:, k] > bound[:, k] + 1e-6,
+                                color="tab:red", alpha=0.25, label="Above limit")
+                title = f"{foot} | {label} friction cone"
+                if row == 0:
+                    title += f" (mu={self.friction_mu_pred[k]:g})"
+                self._style_axis(ax, title, "Force (N)")
+                ax.set_xlabel("")
+            ax = axes10[2, k]
+            ax.plot(t, a.contact_friction_ratio_max[:, k], color="tab:purple",
+                    linewidth=1.2, label="Max loaded point ratio")
+            ax.axhline(1.0, color="black", linestyle="--", linewidth=1.0,
+                       label="Cone boundary")
+            self._style_axis(ax, f"{foot} | Local cone utilization", "Ratio (-)")
+            ax.set_xlabel("")
+            ax = axes10[3, k]
+            ax.plot(t, a.contact_slip_speed_max[:, k], color="tab:green",
+                    linewidth=1.2, label="Max loaded point speed")
+            ax.axhline(self.slip_speed_reference, color="black", linestyle="--",
+                       linewidth=1.0, label="Reference (not a slip guarantee)")
+            self._style_axis(ax, f"{foot} | Relative tangential velocity", "Speed (m/s)")
+        fig10.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10]
         return self.figures
 
     def show(self, block: bool = True):
