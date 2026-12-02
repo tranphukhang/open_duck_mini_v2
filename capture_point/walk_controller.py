@@ -109,6 +109,8 @@ class WalkOutput:
     compensation_mode: CompensationMode
     tau_gravity: torch.Tensor     # (B,10), gravity compensation
     tau_contact: torch.Tensor     # (B,10), external contact torque
+    contact_forces_pred: torch.Tensor  # (B,2,3), predicted GRF in {P}, N; L,R
+    total_force_pred: torch.Tensor     # (B,3), predicted total GRF in {P}, N
 
     # CP diagnostics at t_k (before MPC and physics), in metres.
     cp_time: torch.Tensor           # (B,), scheduler time at calculation
@@ -419,6 +421,17 @@ class WalkController:
             feet=feet_des, com_acc=com_acc, zmp=zmp,
             mode=mode,
         )
+        # Diagnostics: exact forces used by full compensation. For the other
+        # two modes, evaluate the same force model only for comparison; these
+        # predicted forces are NOT used to modify their joint commands.
+        if mode == "gravity_wrench_compensation":
+            total_force_pred = loaded.total_force
+            contact_forces_pred = loaded.contact_forces
+        else:
+            total_force_pred = self.load_comp.compute_total_force(com_acc)
+            contact_forces_pred = self.load_comp.distribute_contact_forces(
+                total_force_pred, contact_next, feet_des, zmp
+            )
         q_target = loaded.q_cmd
         delta_q_load = loaded.delta_q
         tau_load = loaded.joint_torques
@@ -443,6 +456,8 @@ class WalkController:
             compensation_mode=mode,
             tau_gravity=loaded.tau_gravity,
             tau_contact=loaded.tau_contact,
+            contact_forces_pred=contact_forces_pred,
+            total_force_pred=total_force_pred,
             cp_time=cp_time,
             cp_raw=correction_raw,
             cp_deadzone=correction_dz,

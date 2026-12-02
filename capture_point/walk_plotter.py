@@ -9,6 +9,9 @@ The plotted DCM is not output.dcm_error, which belongs to the previous tick.
 ZMP: predicted LIPM-MPC output and measured foot-ground contact wrench.
 Actual ZMP uses the same support-anchor translation as CoM. No contact or
 insufficient normal force produces NaN (a gap in the figure).
+Contact forces: predicted per-foot and total GRF from the controller, versus
+actual foot-ground forces from the last physics evaluation. All force vectors
+are in {W}/{P} (parallel axes), with order left, right for individual feet.
 CP diagnostics are recorded at controller time t[k], not the post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
@@ -39,6 +42,7 @@ class WalkPlotData:
     com_actual: np.ndarray           # (T,3), support-anchored, m
     velocity_ref: np.ndarray         # (T,2), user command, m/s
     velocity_actual: np.ndarray      # (T,2), GT CoM, m/s
+    body_rpy: np.ndarray             # (T,3), base roll/pitch/yaw in {W}, rad
     joint_ref_ik: np.ndarray         # (T,10), before compensation
     joint_actual: np.ndarray         # (T,10), measured joint angle
     dcm_plan: np.ndarray             # (T,2), m
@@ -56,6 +60,10 @@ class WalkPlotData:
     zmp_actual_world: np.ndarray     # (T,2), contact ZMP in {W}, m
     zmp_valid: np.ndarray            # (T,), sufficient measured normal force
     ground_normal_force: np.ndarray  # (T,), total measured foot-ground Fz, N
+    contact_forces_pred: np.ndarray  # (T,2,3), predicted GRF in {P}, N; L,R
+    contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}/{P}, N; L,R
+    total_force_pred: np.ndarray     # (T,3), predicted total GRF in {P}, N
+    total_force_actual: np.ndarray   # (T,3), actual total foot-ground GRF, N
     valid: np.ndarray                # (T,), controller validity flag
     compensation_mode: np.ndarray    # (T,), mode for each recorded sample
     cp_time: np.ndarray              # (T,), controller time before physics, s
@@ -78,6 +86,11 @@ class WalkPlotter:
         mode = controller.compensation_mode
         self.case_name = str(case_name if case_name is not None else CASE_NAMES[mode])
         model = controller.model
+        # Read the named floating-base joint, not a hard-coded qpos index.
+        # Its quaternion [w,x,y,z] describes base_link relative to world.
+        base_joint_id = int(model.joint("floating_base").id)
+        base_qpos_adr = int(model.jnt_qposadr[base_joint_id])
+        self.base_quat_slice = slice(base_qpos_adr + 3, base_qpos_adr + 7)
         self.qpos_addresses = np.array([
             int(model.jnt_qposadr[model.joint(j).id]) for j in JOINT_NAMES
         ], dtype=int)
@@ -102,10 +115,12 @@ class WalkPlotter:
         # Names match xmls/scene_flat_terrian_v5.xml and open_duck_mini_v5.xml.
         # The contact calculation is for the current horizontal floor model.
         self.floor_geom_id = int(model.geom("floor").id)
-        self.foot_geom_ids = frozenset(
+        foot_ids = tuple(
             int(model.geom(name).id)
             for name in ("left_foot_collision", "right_foot_collision")
         )
+        self.foot_geom_ids = frozenset(foot_ids)
+        self.foot_geom_to_index = {gid: i for i, gid in enumerate(foot_ids)}
         if self.floor_geom_id < 0 or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2:
             raise ValueError("Expected floor and two named foot collision geoms")
         self.zmp_min_normal_force = 0.05  # N; ignore near-zero denominator
@@ -127,8 +142,28 @@ class WalkPlotter:
     def _float_array(cls, value):
         return np.asarray(cls._to_numpy(value), dtype=np.float64)
 
-    def _measure_zmp_world(self, data):
-        """Return foot-ground wrench ZMP (xy in W), Fz and validity.
+    @staticmethod
+    def _quat_to_rpy(quat):
+        """MuJoCo [w,x,y,z] -> ZYX Euler angles (roll, pitch, yaw), rad.
+
+        R_WB = Rz(yaw) @ Ry(pitch) @ Rx(roll).
+        Read qpos after integration; no extra physics/kinematics update.
+        """
+        q = np.asarray(quat, dtype=np.float64).reshape(4)
+        norm = np.linalg.norm(q)
+        if not np.isfinite(norm) or norm <= 0.0:
+            raise FloatingPointError("Invalid floating-base quaternion")
+        w, x, y, z = q / norm
+        roll = np.arctan2(2.0 * (w*x + y*z), 1.0 - 2.0 * (x*x + y*y))
+        pitch = np.arcsin(np.clip(2.0 * (w*y - z*x), -1.0, 1.0))
+        yaw = np.arctan2(2.0 * (w*z + x*y), 1.0 - 2.0 * (y*y + z*z))
+        return np.array([roll, pitch, yaw], dtype=np.float64)
+
+    def _measure_contact_world(self, data):
+        """Return ZMP (xy in W), Fz, validity and per-foot GRF (L,R; 2x3).
+
+        Sum all active contact forces on each foot, not just one contact point.
+        Both feet with no active contacts have zero force, even if ZMP is NaN.
 
         The wrench is from the last physics evaluation in MjData. MuJoCo's
         contact-frame axes are rows of contact.frame; the wrench acts on
@@ -142,7 +177,7 @@ class WalkPlotter:
         if not np.allclose(floor_rotation[:, 2], [0., 0., 1.], atol=1e-6):
             raise ValueError("ZMP measurement requires a horizontal floor with +z normal")
         origin = np.array([0., 0., float(data.geom_xpos[self.floor_geom_id, 2])])
-        total_force = np.zeros(3, dtype=np.float64)
+        foot_forces = np.zeros((2, 3), dtype=np.float64)
         total_moment = np.zeros(3, dtype=np.float64)
         wrench = np.zeros(6, dtype=np.float64)
         for cid in range(data.ncon):
@@ -150,8 +185,10 @@ class WalkPlotter:
             g1, g2 = int(c.geom1), int(c.geom2)
             if g1 == self.floor_geom_id and g2 in self.foot_geom_ids:
                 sign = 1.0
+                foot_index = self.foot_geom_to_index[g2]
             elif g2 == self.floor_geom_id and g1 in self.foot_geom_ids:
                 sign = -1.0
+                foot_index = self.foot_geom_to_index[g1]
             else:
                 continue
             if int(c.efc_address) < 0:
@@ -161,17 +198,24 @@ class WalkPlotter:
             R_wc = np.asarray(c.frame, dtype=float).reshape(3, 3).T
             force = sign * (R_wc @ wrench[:3])
             moment = sign * (R_wc @ wrench[3:])
-            total_force += force
+            foot_forces[foot_index] += force
             total_moment += np.cross(np.asarray(c.pos, dtype=float) - origin, force) + moment
 
+        total_force = foot_forces.sum(axis=0)
         fz = float(total_force[2])
-        if not np.isfinite(total_force).all() or not np.isfinite(total_moment).all():
+        if not np.isfinite(foot_forces).all() or not np.isfinite(total_moment).all():
             raise FloatingPointError("Non-finite contact wrench")
         valid = fz > self.zmp_min_normal_force
         if not valid:
-            return np.full(2, np.nan), fz, False
+            return np.full(2, np.nan), fz, False, foot_forces
         zmp = np.array([-total_moment[1], total_moment[0]]) / fz
-        return zmp, fz, True
+        return zmp, fz, True, foot_forces
+
+    def _measure_zmp_world(self, data):
+        # Compatibility with the previous private helper; record() uses the
+        # combined measurement once, avoiding a duplicate contact loop.
+        zmp, fz, valid, _ = self._measure_contact_world(data)
+        return zmp, fz, valid
 
     def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
         """Record one sample after physics, using the immediately preceding output."""
@@ -211,7 +255,7 @@ class WalkPlotter:
 
         # P and W axes are parallel in the current controller. Apply exactly
         # the same horizontal translation used to anchor the actual CoM.
-        zmp_world, ground_fz, zmp_valid = self._measure_zmp_world(d)
+        zmp_world, ground_fz, zmp_valid, foot_forces = self._measure_contact_world(d)
         anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
         zmp_actual = zmp_world + anchor_xy
 
@@ -224,6 +268,7 @@ class WalkPlotter:
             "com_actual": com_actual,
             "velocity_ref": cmd_i.copy(),
             "velocity_actual": vel_actual,
+            "body_rpy": self._quat_to_rpy(d.qpos[self.base_quat_slice]),
             "joint_ref_ik": self._float_array(output.q_ik[i]),
             "joint_actual": self._float_array(d.qpos[self.qpos_addresses]),
             "dcm_plan": dcm_plan,
@@ -242,6 +287,10 @@ class WalkPlotter:
             "zmp_actual_world": zmp_world,
             "zmp_valid": zmp_valid,
             "ground_normal_force": ground_fz,
+            "contact_forces_pred": self._float_array(output.contact_forces_pred[i]),
+            "contact_forces_actual": foot_forces,
+            "total_force_pred": self._float_array(output.total_force_pred[i]),
+            "total_force_actual": foot_forces.sum(axis=0),
             "valid": bool(output.valid[i].item()),
             "compensation_mode": str(output.compensation_mode),
             "cp_time": float(output.cp_time[i].item()),
@@ -438,7 +487,51 @@ class WalkPlotter:
             ax.set_xlabel("Controller time t_k (s)")
         fig7.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.5)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7]
+        # Figure 8: actual base attitude relative to world, in degrees.
+        # The zero line is a visual reference, not an IK attitude command.
+        fig8, axes8 = plt.subplots(3, 1, figsize=(12.5, 8.0), sharex=True,
+                                  constrained_layout=False)
+        fig8.suptitle(f"{self.case_name} | Body orientation: Roll / Pitch / Yaw",
+                      fontweight="bold")
+        rpy_deg = np.rad2deg(a.body_rpy)
+        for j, name in enumerate(("Roll", "Pitch", "Yaw")):
+            ax = axes8[j]
+            ax.plot(t, rpy_deg[:, j], linewidth=1.5, label=f"{name.lower()}_actual")
+            ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+            self._style_axis(ax, name, f"{name} (deg)")
+            if j != 2:
+                ax.set_xlabel("")
+        fig8.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+
+        # Figure 9: GRF comparison. Columns are L/R/total, rows are X/Y/Z.
+        # The same vertical scale per component permits direct comparison.
+        # No filtering or clipping; actual = last evaluated physics substep.
+        fig9, axes9 = plt.subplots(3, 3, figsize=(15, 10), sharex=True,
+                                  sharey="row", constrained_layout=False)
+        pred_note = ("used in compensation" if np.all(
+            a.compensation_mode == "gravity_wrench_compensation")
+            else "model prediction; not applied in baseline/gravity-only")
+        fig9.suptitle(f"{self.case_name} | Ground reaction forces\n"
+                      f"LIPM + force distribution ({pred_note}) / MuJoCo",
+                      fontweight="bold")
+        pred = np.concatenate((a.contact_forces_pred,
+                               a.total_force_pred[:, None, :]), axis=1)
+        actual = np.concatenate((a.contact_forces_actual,
+                                 a.total_force_actual[:, None, :]), axis=1)
+        for j, component in enumerate("xyz"):
+            for k, foot in enumerate(("Left foot", "Right foot", "Total force")):
+                ax = axes9[j, k]
+                ax.plot(t, pred[:, k, j], color="tab:blue", linestyle="--",
+                        linewidth=1.6, label="Predicted")
+                ax.plot(t, actual[:, k, j], color="tab:orange", linewidth=1.2,
+                        alpha=0.9, label="Actual")
+                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+                self._style_axis(ax, f"{foot} | f_{component}", f"f_{component} (N)")
+                if j != 2:
+                    ax.set_xlabel("")
+        fig9.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9]
         return self.figures
 
     def show(self, block: bool = True):
