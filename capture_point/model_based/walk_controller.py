@@ -16,19 +16,19 @@ from typing import Optional
 import math
 import torch
 
-from contact_scheduler import ContactScheduler
-from footstep_planner import FootstepPlanner
-from capture_point import CapturePoint
-from zmp_generator import ZMPGenerator
-from lipm_mpc import LIPMMPC
-from swing_trajectory import SwingTrajectoryGenerator
-from robot_kinematics import RobotKinematics
-from whole_body_IK import WholeBodyIK
-from load_compensation import (
+from .contact_scheduler import ContactScheduler
+from .footstep_planner import FootstepPlanner
+from .capture_point import CapturePoint
+from .zmp_generator import ZMPGenerator
+from .lipm_mpc import LIPMMPC
+from .swing_trajectory import SwingTrajectoryGenerator
+from .robot_kinematics import RobotKinematics
+from .whole_body_IK import WholeBodyIK
+from .load_compensation import (
     LoadCompensation, LoadCompensationParams,
     CompensationMode, COMPENSATION_MODES,
 )
-from state_estimate import GroundTruthStateEstimator, GroundTruthState, RobotState
+from .state_estimate import GroundTruthStateEstimator, GroundTruthState, RobotState
 
 
 JOINT_NAMES = (

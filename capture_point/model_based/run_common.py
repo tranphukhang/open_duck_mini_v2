@@ -15,9 +15,9 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from load_compensation import CompensationMode, COMPENSATION_MODES
-from walk_controller import WalkConfig, WalkController, JOINT_NAMES
-from walk_plotter import WalkPlotter
+from .load_compensation import CompensationMode, COMPENSATION_MODES
+from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
+from .walk_plotter import WalkPlotter
 
 HERE = Path(__file__).resolve().parent
 CASE_NAMES = {

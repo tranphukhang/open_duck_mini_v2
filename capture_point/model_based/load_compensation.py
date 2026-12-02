@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Literal
 import torch
 
 if TYPE_CHECKING:
-    from robot_kinematics import KinState, RobotKinematics
+    from .robot_kinematics import KinState, RobotKinematics
 
 
 CompensationMode = Literal[

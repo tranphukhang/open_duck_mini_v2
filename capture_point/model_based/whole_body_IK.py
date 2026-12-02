@@ -3,7 +3,7 @@ from dataclasses import dataclass
 
 import torch
 
-from robot_kinematics import RobotKinematics
+from .robot_kinematics import RobotKinematics
 
 
 @dataclass
