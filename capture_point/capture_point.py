@@ -2,7 +2,9 @@ import torch
 
 
 class CapturePoint:
-    def __init__(self, com_height, step_gain=(0.4, 0.3), step_limit=(0.04, 0.03), min_step_width=0.12, device="cpu"):
+    def __init__(self, com_height, step_gain=(0.4, 0.3),
+                 step_limit=(0.04, 0.03), min_step_width=0.12,
+                 device="cpu", *, step_deadzone=(0.0, 0.0)):
         # Thiết bị tính toán
         self.device = torch.device(device)
 
@@ -21,44 +23,46 @@ class CapturePoint:
         # Giới hạn hiệu chỉnh vị trí đặt chân theo X/Y
         self.step_limit = torch.tensor(step_limit, dtype=torch.float32, device=self.device)
 
+        # Dead zone trên độ hiệu chỉnh vị trí đặt chân (m), theo X/Y.
+        # (0, 0) giữ nguyên thuật toán CP cũ.
+        self.step_deadzone = torch.tensor(step_deadzone, dtype=torch.float32, device=self.device)
+        if (self.step_deadzone.shape != (2,)
+                or not bool(torch.isfinite(self.step_deadzone).all())
+                or bool((self.step_deadzone < 0).any())):
+            raise ValueError("step_deadzone must contain two finite nonnegative values (m)")
+
         # Bề rộng bước chân tối thiểu
         self.min_step_width = min_step_width
 
-    
     # Tính sai số DCM giữa Ground Truth và LIPM-MPC
     def compute_dcm_error(self, com_meas, vcom_meas, com_state):
         # com_meas:   (B, 3)    - Vị trí CoM Ground Truth
         # vcom_meas:  (B, 3)    - Vận tốc CoM Ground Truth
         # com_state:  (B, 2, 3) - Trạng thái CoM kế hoạch từ MPC
 
-        # Tần số tự nhiên của mô hình LIPM
         omega = self.omega
-
-        # DCM thực tế từ Ground Truth
-        dcm_meas = (com_meas[:, :2] + vcom_meas[:, :2] / omega)
-
-        # DCM kế hoạch từ trạng thái LIPM-MPC
-        dcm_plan = (com_state[:, :, 0] + com_state[:, :, 1] / omega)
-
-        # Sai số DCM (thực tế - kế hoạch)
+        dcm_meas = com_meas[:, :2] + vcom_meas[:, :2] / omega
+        dcm_plan = com_state[:, :, 0] + com_state[:, :, 1] / omega
         dcm_error = dcm_meas - dcm_plan
 
         return dcm_meas, dcm_plan, dcm_error
 
-
     # Tính độ hiệu chỉnh vị trí đặt chân từ sai số DCM
     def compute_correction(self, dcm_error):
         # dcm_error: (B, 2) - Sai số DCM theo hai trục X/Y
-
-        # Tính độ hiệu chỉnh dựa trên gain Capture Point
         correction_raw = self.step_gain * dcm_error
 
+        # Dead zone liên tục, sau gain và trước saturation.
+        # Khi |correction_raw| <= step_deadzone: correction_dz = 0.
+        correction_dz = torch.sign(correction_raw) * torch.clamp(
+            torch.abs(correction_raw) - self.step_deadzone, min=0.0
+        )
+
         # Giới hạn độ hiệu chỉnh theo từng trục X/Y
-        correction = torch.clamp(correction_raw, min=-self.step_limit, max=self.step_limit)
+        correction = torch.clamp(correction_dz, min=-self.step_limit, max=self.step_limit)
 
         return correction
 
-    
     # Hiệu chỉnh vị trí tiếp đất và giới hạn bề rộng bước chân
     def correct_landing(self, nominal_landing, correction, stance, stance_y):
         # nominal_landing: (B, 3) - Vị trí tiếp đất danh định
@@ -66,13 +70,9 @@ class CapturePoint:
         # stance:          (B,)   - Chân stance (0: trái, 1: phải)
         # stance_y:        (B,)   - Tọa độ Y của chân stance
 
-        # Tạo bản sao để không thay đổi nominal_landing
         corrected_landing = nominal_landing.clone()
-
-        # Cộng độ hiệu chỉnh CP theo X/Y
         corrected_landing[:, :2] += correction
 
-        # Giới hạn bề rộng bước chân theo từng chân stance
         landing_y = torch.where(stance == 0,
             torch.minimum(
                 corrected_landing[:, 1],
@@ -84,10 +84,6 @@ class CapturePoint:
             )
         )
 
-        # Cập nhật tọa độ Y sau khi giới hạn
         corrected_landing[:, 1] = landing_y
 
         return corrected_landing
-
-
-

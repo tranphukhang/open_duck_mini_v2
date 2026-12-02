@@ -48,7 +48,8 @@ class WalkConfig:
     num_footsteps: int = 14
 
     # CP landing correction and ZMP/LIPM-MPC; no direct MPC state feedback.
-    step_gain: tuple[float, float] = (0.4, 0.3)
+    step_gain: tuple[float, float] = (0.2, 0.3)
+    step_deadzone: tuple[float, float] = (0.001, 0.0)  # m, after CP gain
     step_limit: tuple[float, float] = (0.04, 0.03)
     min_step_width: float = 0.12
     zmp_offset_x: float = 0.005
@@ -260,6 +261,7 @@ class WalkController:
         self.capture_point = CapturePoint(
             com_height=h, step_gain=self.cfg.step_gain,
             step_limit=self.cfg.step_limit,
+            step_deadzone=self.cfg.step_deadzone,
             min_step_width=self.cfg.min_step_width, device=self.device,
         )
         self.mpc = LIPMMPC(
