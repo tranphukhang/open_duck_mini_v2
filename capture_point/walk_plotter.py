@@ -6,6 +6,9 @@ only when figures are created, after the MuJoCo viewer has closed.
 Positions: support-anchored planning coordinates, consistent with run_common.
 DCM: planned CoM + MPC velocity/omega; actual anchored CoM + GT velocity/omega.
 The plotted DCM is not output.dcm_error, which belongs to the previous tick.
+ZMP: predicted LIPM-MPC output and measured foot-ground contact wrench.
+Actual ZMP uses the same support-anchor translation as CoM. No contact or
+insufficient normal force produces NaN (a gap in the figure).
 No filtering, shifting, CSV export or image saving is performed here.
 """
 from __future__ import annotations
@@ -48,6 +51,10 @@ class WalkPlotData:
     tau_actual: np.ndarray           # (T,10), actuator torque at last physics substep, N*m
     contact: np.ndarray              # (T,2), planned support flags
     zmp_plan: np.ndarray             # (T,2), LIPM-MPC ZMP, m
+    zmp_actual: np.ndarray           # (T,2), contact ZMP in support-anchored {P}, m
+    zmp_actual_world: np.ndarray     # (T,2), contact ZMP in {W}, m
+    zmp_valid: np.ndarray            # (T,), sufficient measured normal force
+    ground_normal_force: np.ndarray  # (T,), total measured foot-ground Fz, N
     valid: np.ndarray                # (T,), controller validity flag
     compensation_mode: np.ndarray    # (T,), mode for each recorded sample
 
@@ -85,6 +92,17 @@ class WalkPlotter:
                 gear = float(model.actuator_gear[aid, 0])
                 self.torque_limits[j] = np.sort(gear * force_range)
 
+        # Names match xmls/scene_flat_terrian_v5.xml and open_duck_mini_v5.xml.
+        # The contact calculation is for the current horizontal floor model.
+        self.floor_geom_id = int(model.geom("floor").id)
+        self.foot_geom_ids = frozenset(
+            int(model.geom(name).id)
+            for name in ("left_foot_collision", "right_foot_collision")
+        )
+        if self.floor_geom_id < 0 or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2:
+            raise ValueError("Expected floor and two named foot collision geoms")
+        self.zmp_min_normal_force = 0.05  # N; ignore near-zero denominator
+
         self.lipm_height = float(controller.lipm_height)
         self.omega = float(controller.capture_point.omega)
         if not np.isfinite(self.omega) or self.omega <= 0:
@@ -101,6 +119,52 @@ class WalkPlotter:
     @classmethod
     def _float_array(cls, value):
         return np.asarray(cls._to_numpy(value), dtype=np.float64)
+
+    def _measure_zmp_world(self, data):
+        """Return foot-ground wrench ZMP (xy in W), Fz and validity.
+
+        The wrench is from the last physics evaluation in MjData. MuJoCo's
+        contact-frame axes are rows of contact.frame; the wrench acts on
+        geom2. Shift each contact moment to O=(0,0,z_floor).
+        Only contacts between the named floor and either foot are included.
+        """
+        import mujoco
+
+        model = self.controller.model
+        floor_rotation = np.asarray(data.geom_xmat[self.floor_geom_id]).reshape(3, 3)
+        if not np.allclose(floor_rotation[:, 2], [0., 0., 1.], atol=1e-6):
+            raise ValueError("ZMP measurement requires a horizontal floor with +z normal")
+        origin = np.array([0., 0., float(data.geom_xpos[self.floor_geom_id, 2])])
+        total_force = np.zeros(3, dtype=np.float64)
+        total_moment = np.zeros(3, dtype=np.float64)
+        wrench = np.zeros(6, dtype=np.float64)
+        for cid in range(data.ncon):
+            c = data.contact[cid]
+            g1, g2 = int(c.geom1), int(c.geom2)
+            if g1 == self.floor_geom_id and g2 in self.foot_geom_ids:
+                sign = 1.0
+            elif g2 == self.floor_geom_id and g1 in self.foot_geom_ids:
+                sign = -1.0
+            else:
+                continue
+            if int(c.efc_address) < 0:
+                continue
+            wrench.fill(0.0)
+            mujoco.mj_contactForce(model, data, cid, wrench)
+            R_wc = np.asarray(c.frame, dtype=float).reshape(3, 3).T
+            force = sign * (R_wc @ wrench[:3])
+            moment = sign * (R_wc @ wrench[3:])
+            total_force += force
+            total_moment += np.cross(np.asarray(c.pos, dtype=float) - origin, force) + moment
+
+        fz = float(total_force[2])
+        if not np.isfinite(total_force).all() or not np.isfinite(total_moment).all():
+            raise FloatingPointError("Non-finite contact wrench")
+        valid = fz > self.zmp_min_normal_force
+        if not valid:
+            return np.full(2, np.nan), fz, False
+        zmp = np.array([-total_moment[1], total_moment[0]]) / fz
+        return zmp, fz, True
 
     def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
         """Record one sample after physics, using the immediately preceding output."""
@@ -138,6 +202,12 @@ class WalkPlotter:
         dcm_plan = com_plan[:2] + vel_plan / self.omega
         dcm_actual = com_actual[:2] + vel_actual / self.omega
 
+        # P and W axes are parallel in the current controller. Apply exactly
+        # the same horizontal translation used to anchor the actual CoM.
+        zmp_world, ground_fz, zmp_valid = self._measure_zmp_world(d)
+        anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
+        zmp_actual = zmp_world + anchor_xy
+
         # q_cmd is the actual command delivered by the runner; q_ik is the
         # uncompensated target. Theoretical delta_q may differ from q_cmd-q_ik
         # because the controller applies joint limits or holds the last command.
@@ -161,11 +231,19 @@ class WalkPlotter:
             "tau_actual": self._float_array(d.qfrc_actuator[self.dof_addresses]),
             "contact": self._to_numpy(output.contact[i]).astype(bool),
             "zmp_plan": self._float_array(output.zmp[i]),
+            "zmp_actual": zmp_actual,
+            "zmp_actual_world": zmp_world,
+            "zmp_valid": zmp_valid,
+            "ground_normal_force": ground_fz,
             "valid": bool(output.valid[i].item()),
             "compensation_mode": str(output.compensation_mode),
         }
         for key, value in sample.items():
-            if key != "compensation_mode" and not np.isfinite(value).all():
+            if key == "compensation_mode":
+                continue
+            if key in ("zmp_actual", "zmp_actual_world") and not zmp_valid:
+                continue  # deliberately undefined without sufficient support force
+            if not np.isfinite(value).all():
                 raise FloatingPointError(f"Non-finite plot data: {key}")
         self._samples.append(sample)
 
@@ -299,7 +377,19 @@ class WalkPlotter:
                 ax.set_xlabel("")
         fig5.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5]
+        # Figure 6: predicted ZMP vs actual contact-wrench ZMP. NaN samples
+        # are gaps, not zeros. Do not clip or smooth the measured ZMP.
+        fig6, axes6 = plt.subplots(1, 2, figsize=(13, 4.5), sharex=True,
+                                  constrained_layout=False)
+        fig6.suptitle(f"{self.case_name} | ZMP: MPC prediction / actual contact wrench",
+                      fontweight="bold")
+        for j, name in enumerate("xy"):
+            self._plot_pair(axes6[j], t, a.zmp_plan[:, j], a.zmp_actual[:, j],
+                            f"ZMP {name.upper()}", f"ZMP {name.upper()} (m)",
+                            f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
+        fig6.tight_layout(rect=(0, 0, 1, 0.92))
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6]
         return self.figures
 
     def show(self, block: bool = True):
