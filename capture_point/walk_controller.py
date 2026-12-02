@@ -43,7 +43,7 @@ class WalkConfig:
     period_phase: float = 0.4
     shift: float = 0.4
     double_support: float = 0.1
-    swing_height: float = 0.02
+    swing_height: float = 0.01
     horizon: int = 80
     num_footsteps: int = 14
 
