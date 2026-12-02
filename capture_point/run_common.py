@@ -28,7 +28,7 @@ CASE_NAMES = {
 
 
 # Keyboard push: W = +world X, A = +world Y.
-PUSH_FORCE = 5.0          # N
+PUSH_FORCE = 2.0          # N
 PUSH_DURATION = 0.12      # seconds of simulation time
 PUSH_ARROW_LENGTH = 0.12 # m, visualization only
 
