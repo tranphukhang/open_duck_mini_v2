@@ -45,6 +45,7 @@ class WalkPlotData:
     tau_gravity: np.ndarray          # (T,10), used gravity term
     tau_contact: np.ndarray          # (T,10), external contact torque, NOT negated
     tau_load: np.ndarray             # (T,10), unscaled tau_g - tau_contact
+    tau_actual: np.ndarray           # (T,10), actuator torque at last physics substep, N*m
     contact: np.ndarray              # (T,2), planned support flags
     zmp_plan: np.ndarray             # (T,2), LIPM-MPC ZMP, m
     valid: np.ndarray                # (T,), controller validity flag
@@ -66,6 +67,24 @@ class WalkPlotter:
         self.qpos_addresses = np.array([
             int(model.jnt_qposadr[model.joint(j).id]) for j in JOINT_NAMES
         ], dtype=int)
+        # qfrc_actuator is indexed by DOF (nv), not by qpos (nq).
+        self.dof_addresses = np.array([
+            int(model.jnt_dofadr[model.joint(j).id]) for j in JOINT_NAMES
+        ], dtype=int)
+        # Read each actuator's force limits from the loaded MJCF.
+        # For the current one-actuator-per-hinge model, joint torque is
+        # actuator force multiplied by the signed transmission gear.
+        self.torque_limits = np.full((len(JOINT_NAMES), 2), np.nan)
+        for j, name in enumerate(JOINT_NAMES):
+            aid = int(model.actuator(name).id)
+            jid = int(model.joint(name).id)
+            if int(model.actuator_trnid[aid, 0]) != jid:
+                raise ValueError(f"Actuator {name} does not drive the expected joint")
+            if bool(model.actuator_forcelimited[aid]):
+                force_range = np.asarray(model.actuator_forcerange[aid], dtype=float)
+                gear = float(model.actuator_gear[aid, 0])
+                self.torque_limits[j] = np.sort(gear * force_range)
+
         self.lipm_height = float(controller.lipm_height)
         self.omega = float(controller.capture_point.omega)
         if not np.isfinite(self.omega) or self.omega <= 0:
@@ -138,6 +157,8 @@ class WalkPlotter:
             "tau_gravity": self._float_array(output.tau_gravity[i]),
             "tau_contact": self._float_array(output.tau_contact[i]),
             "tau_load": self._float_array(output.tau_load[i]),
+            # Actuator torque computed in the last mj_step, not net joint load.
+            "tau_actual": self._float_array(d.qfrc_actuator[self.dof_addresses]),
             "contact": self._to_numpy(output.contact[i]).astype(bool),
             "zmp_plan": self._float_array(output.zmp[i]),
             "valid": bool(output.valid[i].item()),
@@ -166,6 +187,16 @@ class WalkPlotter:
         ax.set(title=title, xlabel="Thời gian (s)", ylabel=unit)
         ax.grid(True, alpha=0.3)
         ax.legend(fontsize=8, loc="upper right")
+
+    def _plot_limit_lines(self, ax, j):
+        """Draw the actuator's lower/upper torque bounds, if force-limited."""
+        lower, upper = self.torque_limits[j]
+        if not np.isfinite([lower, upper]).all():
+            return
+        ax.axhline(upper, color="black", linestyle="--", linewidth=1.1,
+                   alpha=0.8, label="Torque limit")
+        ax.axhline(lower, color="black", linestyle="--", linewidth=1.1,
+                   alpha=0.8, label="_nolegend_")
 
     @classmethod
     def _plot_pair(cls, ax, t, ref, actual, title, unit, ref_label, actual_label):
@@ -218,7 +249,9 @@ class WalkPlotter:
             if not same_target:
                 ax.plot(t, q_cmd[:, j], "--", linewidth=1.2, label="q_cmd")
             self._style_axis(ax, name, "Góc (deg)")
-        fig2.tight_layout(rect=(0, 0, 1, 0.95))
+        for ax in axes2[:-1, :].flat:
+            ax.set_xlabel("")
+        fig2.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
         # Figure 3: no extra filtering or sample offset.
         fig3, axes3 = plt.subplots(1, 2, figsize=(13, 4.5), sharex=True,
@@ -243,10 +276,30 @@ class WalkPlotter:
             ax.plot(t, a.tau_gravity[:, j], linewidth=1.5, label="tau_gravity")
             ax.plot(t, -a.tau_contact[:, j], linewidth=1.3, label="-tau_contact")
             ax.plot(t, a.tau_load[:, j], "--", linewidth=1.6, label="tau_load")
+            # Reference only: tau_load is unscaled feedforward, not total torque.
+            self._plot_limit_lines(ax, j)
             self._style_axis(ax, name, "Mô-men (N·m)")
-        fig4.tight_layout(rect=(0, 0, 1, 0.94))
+        for ax in axes4[:-1, :].flat:
+            ax.set_xlabel("")
+        fig4.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4]
+        # Figure 5: actual actuator torque, independent of compensation mode.
+        # Pair left/right joints by row without changing the stored joint order.
+        fig5, axes5 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
+                                  constrained_layout=False)
+        fig5.suptitle(f"{self.case_name} | Mô-men thực tế do servo tạo ra",
+                      fontweight="bold")
+        for j, name in enumerate(JOINT_NAMES):
+            ax = axes5[j % 5, j // 5]
+            ax.plot(t, a.tau_actual[:, j], linewidth=1.5, label="tau_actual")
+            ax.axhline(0, color="0.5", linewidth=0.8, linestyle=":")
+            self._plot_limit_lines(ax, j)
+            self._style_axis(ax, name, "Mô-men (N·m)")
+            if j % 5 != 4:
+                ax.set_xlabel("")
+        fig5.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5]
         return self.figures
 
     def show(self, block: bool = True):
