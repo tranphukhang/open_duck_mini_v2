@@ -12,6 +12,9 @@ insufficient normal force produces NaN (a gap in the figure).
 Contact forces: predicted per-foot and total GRF from the controller, versus
 actual foot-ground forces from the last physics evaluation. All force vectors
 are in {W}/{P} (parallel axes), with order left, right for individual feet.
+Contact moments: predicted and actual at the same predicted IK foot-site
+point, expressed in parallel {W}/{P} axes. Actual moment at the measured
+foot site is also retained.
 CP diagnostics are recorded at controller time t[k], not the post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
@@ -64,6 +67,11 @@ class WalkPlotData:
     contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}/{P}, N; L,R
     total_force_pred: np.ndarray     # (T,3), predicted total GRF in {P}, N
     total_force_actual: np.ndarray   # (T,3), actual total foot-ground GRF, N
+    contact_moments_pred: np.ndarray # (T,2,3), at predicted IK sites in {P}, N*m
+    contact_moments_actual: np.ndarray # (T,2,3), shifted to same predicted IK sites, N*m
+    contact_moments_actual_own_site: np.ndarray # (T,2,3), at measured sites, N*m
+    contact_moment_sites_pred: np.ndarray # (T,2,3), predicted IK sites in {P}, m
+    contact_moment_sites_actual: np.ndarray # (T,2,3), measured sites in {P}, m
     friction_limit_actual: np.ndarray # (T,2), sum of mu_j * normal_force_j, N
     contact_friction_ratio_max: np.ndarray # (T,2), max local cone utilization, NaN unloaded
     contact_slip_speed_max: np.ndarray # (T,2), max loaded point tangent speed, m/s
@@ -177,11 +185,14 @@ class WalkPlotter:
         yaw = np.arctan2(2.0 * (w*z + x*y), 1.0 - 2.0 * (y*y + z*z))
         return np.array([roll, pitch, yaw], dtype=np.float64)
 
-    def _measure_contact_world(self, data, *, friction_diagnostics=False):
+    def _measure_contact_world(self, data, *, friction_diagnostics=False,
+                               moment_diagnostics=False):
         """Return ZMP (xy in W), Fz, validity and per-foot GRF (L,R; 2x3).
 
         When friction_diagnostics=True, append (per-foot friction limit,
         maximum local friction ratio, maximum loaded point slip speed).
+        When moment_diagnostics=True, append the per-foot moments about
+        the measured IK sites and those site positions (world axes).
         For current elliptic condim=3 contacts, efc_vel contains normal then
         two tangent constraint velocities from the last physics evaluation.
 
@@ -202,6 +213,14 @@ class WalkPlotter:
         origin = np.array([0., 0., float(data.geom_xpos[self.floor_geom_id, 2])])
         foot_forces = np.zeros((2, 3), dtype=np.float64)
         total_moment = np.zeros(3, dtype=np.float64)
+        if moment_diagnostics:
+            # Read site positions from the same last physics evaluation as
+            # contact.pos and the solved contact wrench. Do not mj_forward.
+            foot_sites = np.asarray(
+                data.site_xpos[list(self.controller.estimator.foot_site_ids)],
+                dtype=np.float64,
+            ).copy()
+            foot_moments = np.zeros((2, 3), dtype=np.float64)
         wrench = np.zeros(6, dtype=np.float64)
         limits = np.zeros(2, dtype=np.float64)
         local_ratio = np.full(2, np.nan, dtype=np.float64)
@@ -228,6 +247,11 @@ class WalkPlotter:
             moment = sign * (R_wc @ wrench[3:])
             foot_forces[foot_index] += force
             total_moment += np.cross(np.asarray(c.pos, dtype=float) - origin, force) + moment
+            if moment_diagnostics:
+                foot_moments[foot_index] += (
+                    np.cross(np.asarray(c.pos, dtype=float) - foot_sites[foot_index], force)
+                    + moment
+                )
             if friction_diagnostics:
                 if int(c.dim) != 3:
                     raise ValueError("Figure 10 requires condim=3 foot-floor contacts")
@@ -259,7 +283,11 @@ class WalkPlotter:
                if valid else np.full(2, np.nan))
         result = (zmp, fz, valid, foot_forces)
         if friction_diagnostics:
-            return (*result, limits, local_ratio, slip_speed)
+            result = (*result, limits, local_ratio, slip_speed)
+        if moment_diagnostics:
+            if not (np.isfinite(foot_moments).all() and np.isfinite(foot_sites).all()):
+                raise FloatingPointError("Non-finite foot moment or reference point")
+            result = (*result, foot_moments, foot_sites)
         return result
 
     def _measure_zmp_world(self, data):
@@ -307,10 +335,21 @@ class WalkPlotter:
         # P and W axes are parallel in the current controller. Apply exactly
         # the same horizontal translation used to anchor the actual CoM.
         (zmp_world, ground_fz, zmp_valid, foot_forces,
-         friction_limit, local_ratio, slip_speed) = self._measure_contact_world(
-             d, friction_diagnostics=True)
+         friction_limit, local_ratio, slip_speed,
+         foot_moments_own, foot_sites_world) = self._measure_contact_world(
+             d, friction_diagnostics=True, moment_diagnostics=True)
         anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
         zmp_actual = zmp_world + anchor_xy
+
+        # Same horizontal support-anchor translation as the ZMP comparison.
+        # The current planning frame has world-parallel axes and no z shift.
+        # Transport the actual wrench from measured E to predicted IK E:
+        # M_pred_site = M_measured_site + (p_measured - p_pred) x f_actual.
+        sites_pred = self._float_array(output.contact_moment_sites_pred[i])
+        sites_actual = foot_sites_world + np.array([*anchor_xy, 0.0])
+        foot_moments_common = foot_moments_own + np.cross(
+            sites_actual - sites_pred, foot_forces
+        )
 
         # q_cmd is the actual command delivered by the runner; q_ik is the
         # uncompensated target. Theoretical delta_q may differ from q_cmd-q_ik
@@ -344,6 +383,11 @@ class WalkPlotter:
             "contact_forces_actual": foot_forces,
             "total_force_pred": self._float_array(output.total_force_pred[i]),
             "total_force_actual": foot_forces.sum(axis=0),
+            "contact_moments_pred": self._float_array(output.contact_moments_pred[i]),
+            "contact_moments_actual": foot_moments_common,
+            "contact_moments_actual_own_site": foot_moments_own,
+            "contact_moment_sites_pred": sites_pred,
+            "contact_moment_sites_actual": sites_actual,
             "friction_limit_actual": friction_limit,
             "contact_friction_ratio_max": local_ratio,
             "contact_slip_speed_max": slip_speed,
@@ -633,7 +677,27 @@ class WalkPlotter:
             self._style_axis(ax, f"{foot} | Relative tangential velocity", "Speed (m/s)")
         fig10.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10]
+        # Figure 11: external contact moments, not joint torques. Both
+        # wrenches are expressed about the same predicted IK site in {P}.
+        fig11, axes11 = plt.subplots(3, 2, figsize=(13.5, 9), sharex=True,
+                                    sharey="row", constrained_layout=False)
+        fig11.suptitle(f"{self.case_name} | Contact moments at predicted IK foot sites\n"
+                       f"CoP model ({pred_note}) / MuJoCo wrench transported to same point",
+                       fontweight="bold")
+        for j, component in enumerate("xyz"):
+            for k, foot in enumerate(("Left foot", "Right foot")):
+                ax = axes11[j, k]
+                ax.plot(t, a.contact_moments_pred[:, k, j], color="tab:blue",
+                        linestyle="--", linewidth=1.6, label="Predicted")
+                ax.plot(t, a.contact_moments_actual[:, k, j], color="tab:orange",
+                        linewidth=1.2, alpha=0.9, label="Actual (same point)")
+                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+                self._style_axis(ax, f"{foot} | M_{component}", f"M_{component} (N·m)")
+                if j != 2:
+                    ax.set_xlabel("")
+        fig11.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11]
         return self.figures
 
     def show(self, block: bool = True):

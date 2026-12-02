@@ -111,6 +111,8 @@ class WalkOutput:
     tau_contact: torch.Tensor     # (B,10), external contact torque
     contact_forces_pred: torch.Tensor  # (B,2,3), predicted GRF in {P}, N; L,R
     total_force_pred: torch.Tensor     # (B,3), predicted total GRF in {P}, N
+    contact_moments_pred: torch.Tensor # (B,2,3), external moment at IK sites, N*m
+    contact_moment_sites_pred: torch.Tensor # (B,2,3), IK foot site positions in {P}, m
 
     # CP diagnostics at t_k (before MPC and physics), in metres.
     cp_time: torch.Tensor           # (B,), scheduler time at calculation
@@ -427,11 +429,20 @@ class WalkController:
         if mode == "gravity_wrench_compensation":
             total_force_pred = loaded.total_force
             contact_forces_pred = loaded.contact_forces
+            contact_moments_pred = loaded.contact_moments
         else:
             total_force_pred = self.load_comp.compute_total_force(com_acc)
             contact_forces_pred = self.load_comp.distribute_contact_forces(
                 total_force_pred, contact_next, feet_des, zmp
             )
+            contact_moments_pred = self.load_comp.compute_contact_moments(
+                contact_forces_pred, contact_next, feet_des, zmp
+            )
+        # The load model applies these free moments at ks.site_pos, even
+        # though the CoP lever arm was estimated from feet_des.
+        if contact_moments_pred is None:
+            contact_moments_pred = torch.zeros_like(contact_forces_pred)
+        contact_moment_sites_pred = ks.site_pos.clone()
         q_target = loaded.q_cmd
         delta_q_load = loaded.delta_q
         tau_load = loaded.joint_torques
@@ -458,6 +469,8 @@ class WalkController:
             tau_contact=loaded.tau_contact,
             contact_forces_pred=contact_forces_pred,
             total_force_pred=total_force_pred,
+            contact_moments_pred=contact_moments_pred,
+            contact_moment_sites_pred=contact_moment_sites_pred,
             cp_time=cp_time,
             cp_raw=correction_raw,
             cp_deadzone=correction_dz,
