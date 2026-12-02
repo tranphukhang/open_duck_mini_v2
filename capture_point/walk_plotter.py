@@ -64,7 +64,6 @@ class WalkPlotData:
     cp_limited: np.ndarray           # (T,2), after saturation, m
     cp_landing_offset: np.ndarray    # (T,2), stored landing minus nominal, m
     cp_adjust_allowed: np.ndarray    # (T,), update permission
-    cp_step_active: np.ndarray       # (T,), false during initial shift
 
 
 class WalkPlotter:
@@ -251,7 +250,6 @@ class WalkPlotter:
             "cp_limited": self._float_array(output.cp_limited[i]),
             "cp_landing_offset": self._float_array(output.cp_landing_offset[i]),
             "cp_adjust_allowed": bool(output.cp_adjust_allowed[i].item()),
-            "cp_step_active": bool(output.j_now[i].item() >= 0),
         }
         for key, value in sample.items():
             if key == "compensation_mode":
@@ -405,8 +403,8 @@ class WalkPlotter:
         fig6.tight_layout(rect=(0, 0, 1, 0.92))
 
         # Figure 7: record the actual CP pipeline at t[k], not the DCM
-        # reconstructed at t[k+1]. Use mm for readability. No initial-shift
-        # landing target is shown, and held ticks are explicitly marked.
+        # reconstructed at t[k+1]. Use mm for readability; held ticks
+        # are explicitly marked.
         fig7, axes7 = plt.subplots(2, 2, figsize=(14, 8), sharex=True,
                                   constrained_layout=False)
         fig7.suptitle(f"{self.case_name} | Capture Point: Dead Zone / Saturation / Landing",
@@ -415,8 +413,7 @@ class WalkPlotter:
         dz_mm = 1000.0 * self._float_array(self.controller.capture_point.step_deadzone)
         lim_mm = 1000.0 * self._float_array(self.controller.capture_point.step_limit)
         gain = self._float_array(self.controller.capture_point.step_gain)
-        active = a.cp_step_active
-        held = active & ~a.cp_adjust_allowed
+        held = ~a.cp_adjust_allowed
         for j, name in enumerate("xy"):
             ax = axes7[0, j]
             ax.plot(cp_t, 1000 * a.cp_raw[:, j], linewidth=1.2, label="Raw (K_CP * e_DCM)")
@@ -431,8 +428,8 @@ class WalkPlotter:
             ax.set_xlabel("")
 
             ax = axes7[1, j]
-            limited = np.where(active, 1000 * a.cp_limited[:, j], np.nan)
-            landing = np.where(active, 1000 * a.cp_landing_offset[:, j], np.nan)
+            limited = 1000 * a.cp_limited[:, j]
+            landing = 1000 * a.cp_landing_offset[:, j]
             ax.plot(cp_t, limited, "--", linewidth=1.3, label="CP after saturation")
             ax.plot(cp_t, landing, linewidth=1.7, label="Stored landing - nominal")
             ax.plot(cp_t[held], landing[held], "o", markersize=3.2,

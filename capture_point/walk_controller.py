@@ -41,7 +41,6 @@ JOINT_NAMES = (
 class WalkConfig:
     dt: float = 0.02
     period_phase: float = 0.4
-    shift: float = 0.4
     double_support: float = 0.1
     swing_height: float = 0.01
     horizon: int = 80
@@ -72,8 +71,8 @@ class WalkConfig:
     compensation_mode: CompensationMode = "gravity_wrench_compensation"
 
     def __post_init__(self):
-        if self.dt <= 0 or self.period_phase <= 0 or self.shift <= 0:
-            raise ValueError("dt, period_phase and shift must be > 0")
+        if self.dt <= 0 or self.period_phase <= 0:
+            raise ValueError("dt and period_phase must be > 0")
         if not (0 < self.double_support < 0.5):
             raise ValueError("double_support must be in (0, 0.5)")
         if self.horizon < 2 or self.num_footsteps < 4:
@@ -146,7 +145,7 @@ class WalkController:
         self.kin = RobotKinematics(model, device=self.device)
         self.estimator = GroundTruthStateEstimator(model, device=self.device)
         self.scheduler = ContactScheduler(
-            dt=c.dt, period_phase=c.period_phase, shift=c.shift,
+            dt=c.dt, period_phase=c.period_phase,
             double_support=c.double_support, num_envs=self.n, device=self.device,
         )
         self.planner = FootstepPlanner(
@@ -295,7 +294,7 @@ class WalkController:
         self.ik_base_rot = base_rot
         self.ik_q = q0.clone()
         self.ik_ks = ks
-        self.last_step = torch.full((self.n,), -3, dtype=torch.long, device=self.device)
+        self.last_step = torch.full((self.n,), -1, dtype=torch.long, device=self.device)
         self.contact = torch.ones((self.n, 2), dtype=torch.bool, device=self.device)
         self.last_q_cmd = q0.clone()
         self._first_ik = True
@@ -328,14 +327,12 @@ class WalkController:
             )
         else:
             reanchor_dx = torch.zeros(B, device=self.device)
-        self.last_step = torch.where(j_now >= 0, j_now, torch.full_like(j_now, -1))
+        self.last_step = j_now.clone()
 
         # 3. Express measured CoM in the *planner's* coordinate convention.
         # Planned support foot + (GT CoM - GT foot); use prior tick's contact,
         # exactly as author's walker. This remains consistent after reanchor.
-        plan_feet = torch.where(
-            (j_now >= 0)[:, None, None], self.planner.feet_start, self.planner.feet0,
-        )
+        plan_feet = self.planner.feet_start
         support = self.contact.float()
         measured_com_plan = (
             ((plan_feet + gt.com_relative_to_feet) * support[..., None]).sum(dim=1)
@@ -372,7 +369,7 @@ class WalkController:
         # 5. Generate horizon ZMP and update LIPM CoM at time t_(k+1).
         footsteps, j_base = self.planner.footstep_sequence(j_now, vel_cmd)
         zmp_ref = self.zmp_generator.generate(
-            footsteps, self.planner.feet0, j_base, self.scheduler,
+            footsteps, j_base, self.scheduler,
         )
         # LIPM-MPC is open-loop in the CoM state: no GT position/velocity
         # feedback injection. Ground Truth only affects CP and reanchor_x.
@@ -383,10 +380,10 @@ class WalkController:
         j_next = self.scheduler.step_index(t + cfg.dt)
         local_next = self.scheduler.local_time_phase(t + cfg.dt, j_next)
         stance_next = self.scheduler.stance_feet(j_next)
-        _, _, ss_next = self.scheduler.phase_state(j_next, local_next)
+        _, ss_next = self.scheduler.phase_state(j_next, local_next)
         contact_next = self.scheduler.contact_state(stance_next, ss_next)
         feet_des, contact_next = self.swing.generate(
-            footsteps, self.planner.feet0, j_base, j_next, local_next, contact_next,
+            footsteps, j_base, j_next, local_next, contact_next,
         )
         com_des = torch.cat((self.com_state[:, :, 0], self.com_z[:, None]), dim=1)
 
