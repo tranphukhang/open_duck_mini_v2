@@ -15,6 +15,10 @@ are in {W}/{P} (parallel axes), with order left, right for individual feet.
 Contact moments: predicted and actual at the same predicted IK foot-site
 point, expressed in parallel {W}/{P} axes. Actual moment at the measured
 foot site is also retained.
+Wrench residuals: actual minus predicted at the same IK foot sites, mapped
+by the nominal IK joint axes and anchors to additional compensation torque
+(-J_a.T delta_w) and equivalent angle (alpha/Kp). Diagnostics only, not a
+command or a complete inverse-dynamics residual.
 CP diagnostics are recorded at controller time t[k], not the post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
@@ -72,6 +76,12 @@ class WalkPlotData:
     contact_moments_actual_own_site: np.ndarray # (T,2,3), at measured sites, N*m
     contact_moment_sites_pred: np.ndarray # (T,2,3), predicted IK sites in {P}, m
     contact_moment_sites_actual: np.ndarray # (T,2,3), measured sites in {P}, m
+    delta_tau_force: np.ndarray       # (T,10), extra compensation from force error, N*m
+    delta_tau_moment: np.ndarray      # (T,10), extra compensation from moment error, N*m
+    delta_tau_residual: np.ndarray    # (T,10), sum of the two, unscaled N*m
+    delta_q_force: np.ndarray         # (T,10), alpha/Kp * delta_tau_force, rad
+    delta_q_moment: np.ndarray        # (T,10), alpha/Kp * delta_tau_moment, rad
+    delta_q_residual: np.ndarray      # (T,10), total equivalent offset, rad
     friction_limit_actual: np.ndarray # (T,2), sum of mu_j * normal_force_j, N
     contact_friction_ratio_max: np.ndarray # (T,2), max local cone utilization, NaN unloaded
     contact_slip_speed_max: np.ndarray # (T,2), max loaded point tangent speed, m/s
@@ -296,6 +306,21 @@ class WalkPlotter:
         zmp, fz, valid, _ = self._measure_contact_world(data)
         return zmp, fz, valid
 
+    @staticmethod
+    def _wrench_residual_components(axes, anchors, sites, joint_to_foot,
+                                    delta_force, delta_moment):
+        """Negative external generalized torque from the wrench error.
+
+        All vectors are in the same planning axes. Moments refer to sites.
+        This is the NumPy equivalent of LoadCompensation.compute_contact_torques
+        with the compensation sign, split into force and moment terms.
+        """
+        idx = np.asarray(joint_to_foot, dtype=int)
+        lever = sites[idx] - anchors
+        tau_f = -np.sum(axes * np.cross(lever, delta_force[idx]), axis=-1)
+        tau_m = -np.sum(axes * delta_moment[idx], axis=-1)
+        return tau_f, tau_m
+
     def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
         """Record one sample after physics, using the immediately preceding output."""
         ds = list(data) if isinstance(data, (tuple, list)) else [data]
@@ -351,6 +376,25 @@ class WalkPlotter:
             sites_actual - sites_pred, foot_forces
         )
 
+        # Use exactly the IK state retained by the immediately preceding
+        # controller.step(), not measured joint geometry or a new IK solve.
+        ks = self.controller.ik_ks
+        comp = self.controller.load_comp
+        force_pred = self._float_array(output.contact_forces_pred[i])
+        moment_pred = self._float_array(output.contact_moments_pred[i])
+        delta_force = foot_forces - force_pred
+        delta_moment = foot_moments_common - moment_pred
+        tau_f, tau_m = self._wrench_residual_components(
+            self._float_array(ks.axis[i]), self._float_array(ks.anchor[i]),
+            sites_pred, self._to_numpy(comp.joint_to_foot), delta_force, delta_moment,
+        )
+        tau_residual = tau_f + tau_m
+        # Read the actual compensation parameters, not hard-coded nominal values.
+        angle_gain = float(comp.params.load) / float(comp.params.servo_kp)
+        q_f = angle_gain * tau_f
+        q_m = angle_gain * tau_m
+        q_residual = angle_gain * tau_residual
+
         # q_cmd is the actual command delivered by the runner; q_ik is the
         # uncompensated target. Theoretical delta_q may differ from q_cmd-q_ik
         # because the controller applies joint limits or holds the last command.
@@ -379,15 +423,21 @@ class WalkPlotter:
             "zmp_actual_world": zmp_world,
             "zmp_valid": zmp_valid,
             "ground_normal_force": ground_fz,
-            "contact_forces_pred": self._float_array(output.contact_forces_pred[i]),
+            "contact_forces_pred": force_pred,
             "contact_forces_actual": foot_forces,
             "total_force_pred": self._float_array(output.total_force_pred[i]),
             "total_force_actual": foot_forces.sum(axis=0),
-            "contact_moments_pred": self._float_array(output.contact_moments_pred[i]),
+            "contact_moments_pred": moment_pred,
             "contact_moments_actual": foot_moments_common,
             "contact_moments_actual_own_site": foot_moments_own,
             "contact_moment_sites_pred": sites_pred,
             "contact_moment_sites_actual": sites_actual,
+            "delta_tau_force": tau_f,
+            "delta_tau_moment": tau_m,
+            "delta_tau_residual": tau_residual,
+            "delta_q_force": q_f,
+            "delta_q_moment": q_m,
+            "delta_q_residual": q_residual,
             "friction_limit_actual": friction_limit,
             "contact_friction_ratio_max": local_ratio,
             "contact_slip_speed_max": slip_speed,
@@ -697,7 +747,45 @@ class WalkPlotter:
                     ax.set_xlabel("")
         fig11.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11]
+        # Figures 12 and 13: same-sample, hypothetical extra compensation
+        # from replacing the predicted wrench alone. Invalid controller ticks
+        # are masked in these figures; no smoothing or clipping of residuals.
+        # In baseline/gravity-only modes the reference is the hypothetical
+        # full predicted-wrench model, not the command used in those modes.
+        valid_mask = a.valid[:, None]
+        fig12, axes12 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
+                                      sharey="row", constrained_layout=False)
+        fig12.suptitle(f"{self.case_name} | Contact wrench residual torque\n"
+                       "-J_IK^T (w_actual - w_predicted) | unscaled, diagnostic only",
+                       fontweight="bold")
+        fig13, axes13 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
+                                      sharey="row", constrained_layout=False)
+        fig13.suptitle(f"{self.case_name} | Equivalent joint position residual\n"
+                       "alpha/Kp times residual torque | before clipping, diagnostic only",
+                       fontweight="bold")
+        for fig, axes, values, unit, prefix in (
+                (fig12, axes12, (a.delta_tau_force, a.delta_tau_moment,
+                                 a.delta_tau_residual), "Torque (N·m)", "tau"),
+                (fig13, axes13, tuple(np.rad2deg(v) for v in
+                                     (a.delta_q_force, a.delta_q_moment,
+                                      a.delta_q_residual)), "Angle (deg)", "q")):
+            parts = [np.where(valid_mask, v, np.nan) for v in values]
+            for j, name in enumerate(JOINT_NAMES):
+                ax = axes[j % 5, j // 5]
+                ax.plot(t, parts[0][:, j], color="tab:blue", linewidth=1.2,
+                        label=f"Delta {prefix}_force")
+                ax.plot(t, parts[1][:, j], color="tab:orange", linewidth=1.2,
+                        label=f"Delta {prefix}_moment")
+                ax.plot(t, parts[2][:, j], color="tab:green", linewidth=1.6,
+                        linestyle="--", label=f"Delta {prefix}_total")
+                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+                self._style_axis(ax, name, unit)
+                if j % 5 != 4:
+                    ax.set_xlabel("")
+            fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.2)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9,
+                        fig10, fig11, fig12, fig13]
         return self.figures
 
     def show(self, block: bool = True):
