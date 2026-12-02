@@ -1,6 +1,6 @@
 """Gait controller for Open Duck Mini V2, 50 Hz.
 
-Pipeline: MuJoCo GT -> Scheduler -> Footstep/reanchor/CP -> ZMP/LIPM-MPC
+Pipeline: batched GT tensors -> Scheduler -> Footstep/reanchor/CP -> ZMP/LIPM-MPC
           -> Swing -> Whole-Body IK -> Load Compensation.
 
 All references use {P}, with axes parallel to MuJoCo {W}.
@@ -10,10 +10,10 @@ Reset reads base pose and joint angles once; WBIK warm start is uncompensated.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Optional
 
-import numpy as np
+import math
 import torch
 
 from contact_scheduler import ContactScheduler
@@ -28,7 +28,7 @@ from load_compensation import (
     LoadCompensation, LoadCompensationParams,
     CompensationMode, COMPENSATION_MODES,
 )
-from state_estimate import GroundTruthStateEstimator
+from state_estimate import GroundTruthStateEstimator, GroundTruthState, RobotState
 
 
 JOINT_NAMES = (
@@ -192,6 +192,7 @@ class WalkController:
         self.last_step: torch.Tensor | None = None
         self.contact: torch.Tensor | None = None
         self.last_q_cmd: torch.Tensor | None = None
+        self._first_ik: torch.Tensor | None = None  # (B,), per-environment
 
     def set_compensation_mode(self, mode: CompensationMode) -> None:
         """Select one of the three modes without resetting the gait state."""
@@ -227,47 +228,23 @@ class WalkController:
             raise ValueError(f"cmd must be finite and have shape (2,) or ({self.n},2)")
         return val
 
-    def reset(self, data, q_home=None) -> None:
-        """Initialize from an already positioned MuJoCo pose (typically key 'home').
+    def _check_state(self, state: GroundTruthState, *, full=False):
+        """Validate the tensor interface without reading GPU values on the CPU."""
+        shapes = {"com_pos": (self.n, 3), "com_vel": (self.n, 3),
+                  "feet_pos": (self.n, 2, 3), "com_relative_to_feet": (self.n, 2, 3),
+                  "valid": (self.n,)}
+        if full:
+            shapes.update(base_pos=(self.n, 3), base_rot=(self.n, 3, 3),
+                          joint_pos=(self.n, 10))
+        for name, shape in shapes.items():
+            x = getattr(state, name)
+            dtype = torch.bool if name == "valid" else torch.float32
+            # torch.device('cuda') has no index; use actual scheduler device.
+            if (not isinstance(x, torch.Tensor) or x.shape != shape or
+                    x.device != self.scheduler.t.device or x.dtype != dtype):
+                raise ValueError(f"state.{name} must be {shape}, {dtype}, on {self.scheduler.t.device}")
 
-        q_home is optional (B,10) rad. If omitted, reads the 10 joint angles
-        exactly once at reset for the WBIK seed; the runtime state estimator
-        continues to read ONLY Ground Truth CoM and two foot positions.
-        """
-        ds = self._data_list(data)
-        ground = self.estimator.update(ds)
-        if not bool(ground.valid.all()):
-            raise ValueError("Invalid Ground Truth during reset")
-
-        base_pos = torch.as_tensor(
-            np.stack([d.xpos[self.estimator.base_id].copy() for d in ds]),
-            dtype=torch.float32, device=self.device,
-        )
-        base_rot = torch.as_tensor(
-            np.stack([d.xmat[self.estimator.base_id].copy().reshape(3, 3) for d in ds]),
-            dtype=torch.float32, device=self.device,
-        )
-        if q_home is None:
-            q0 = torch.as_tensor(
-                np.stack([d.qpos[self._joint_qpos_adr].copy() for d in ds]),
-                dtype=torch.float32, device=self.device,
-            )
-        else:
-            q0 = torch.as_tensor(q_home, dtype=torch.float32, device=self.device)
-            if q0.shape == (10,) and self.n == 1:
-                q0 = q0.unsqueeze(0)
-            if q0.shape != (self.n, 10):
-                raise ValueError(f"q_home must have shape ({self.n},10)")
-        if not bool(torch.isfinite(q0).all()):
-            raise ValueError("q_home is non-finite")
-        ks = self.kin.forward_kinematics(base_pos, base_rot, q0)
-
-        # Follow original reset: base/world CoM xy is initial MPC state;
-        # LIPM height h is CoM height ABOVE the mean foot site, NOT CoM world z.
-        h_batch = ground.com_pos[:, 2] - ground.feet_pos[:, :, 2].mean(dim=1)
-        if not bool(torch.isfinite(h_batch).all()) or bool((h_batch <= 0).any()):
-            raise ValueError("CoM must be higher than the mean foot site")
-        h = float(h_batch.mean())  # one shared ZMP-MPC matrix for all envs
+    def _build_mpc(self, h: float):
         self.lipm_height = h
         self.capture_point = CapturePoint(
             com_height=h, step_gain=self.cfg.step_gain,
@@ -285,39 +262,175 @@ class WalkController:
         self.mpc.build_output_prediction()
         self.mpc.precompute_gains()
 
-        self.scheduler.reset()
-        env_ids = torch.arange(self.n, device=self.device)
-        self.planner.reset(env_ids, ground.feet_pos)
-        self.com_state = torch.zeros(self.n, 2, 3, device=self.device)
-        self.com_state[:, :, 0] = ground.com_pos[:, :2]
-        # Match author's initial MPC velocity/acceleration = 0.
-        self.com_z = ks.com[:, 2].clone()
-        self.q_home = q0.clone()
-        self.foot_rot0 = self._remove_yaw(ks.site_rot)
-        self.ik_base_pos = base_pos
-        self.ik_base_rot = base_rot
-        self.ik_q = q0.clone()
-        self.ik_ks = ks
-        self.last_step = torch.full((self.n,), -1, dtype=torch.long, device=self.device)
-        self.contact = torch.ones((self.n, 2), dtype=torch.bool, device=self.device)
-        self.last_q_cmd = q0.clone()
-        self._first_ik = True
-        self.initialized = True
+    @staticmethod
+    def _slice_kin_state(ks, ids):
+        """KinState is a dataclass whose fields are all batched tensors."""
+        return type(ks)(**{f.name: getattr(ks, f.name)[ids] for f in fields(ks)})
+
+    @staticmethod
+    def _assign_kin_state(dst, ids, src):
+        for f in fields(dst):
+            getattr(dst, f.name)[ids] = getattr(src, f.name)
+
+    @torch.no_grad()
+    def reset(self, data, q_home=None) -> None:
+        """Legacy MuJoCo reset: full batch, re-identify the nominal LIPM height."""
+        ds = self._data_list(data)
+        state = self.estimator.read_robot_state(ds, self._joint_qpos_adr, q_home=q_home)
+        self.reset_from_state(state)
+
+    @torch.no_grad()
+    def reset_from_state(self, state: RobotState, env_ids=None, q_home=None, *,
+                         lipm_height: float | None = None) -> None:
+        """Reset from full-batch tensors, independently for selected envs.
+
+        state always has B=self.n rows, including during a partial reset.
+        env_ids=None resets all rows and rebuilds shared MPC/CP (legacy behavior).
+        First initialization must be full. For a full reset, lipm_height can
+        explicitly specify the shared nominal height. Partial resets retain it.
+        q_home, if supplied, is a full-batch (B,10) IK seed; only selected rows
+        are used. All poses must be in one stationary frame per env with axes
+        parallel to world. MJLab adapters may subtract their env origins.
+        """
+        self._check_state(state, full=True)
+        full = env_ids is None
+        if not full and not self.initialized:
+            raise RuntimeError("Initialize the full batch before a partial reset")
+        if not full and lipm_height is not None:
+            raise ValueError("Partial reset cannot change shared LIPM height")
+        if full:
+            ids = torch.arange(self.n, device=self.device)
+        else:
+            ids = torch.as_tensor(env_ids, device=self.device)
+            if ids.ndim != 1 or ids.dtype not in (torch.int32, torch.int64):
+                raise ValueError("env_ids must be a 1-D integer index array")
+            ids = ids.long()
+            if ids.numel() == 0:
+                return
+            if bool(((ids < 0) | (ids >= self.n)).any()) or ids.unique().numel() != ids.numel():
+                raise ValueError("env_ids must be unique and in range")
+
+        if not bool(state.valid[ids].all()):
+            raise ValueError("Invalid Ground Truth during reset")
+        base_pos = state.base_pos[ids].clone()
+        base_rot = state.base_rot[ids].clone()
+        if q_home is None:
+            q0 = state.joint_pos[ids].clone()
+        else:
+            q0_full = torch.as_tensor(q_home, dtype=torch.float32, device=self.device)
+            if q0_full.shape == (10,) and self.n == 1:
+                q0_full = q0_full.unsqueeze(0)
+            if q0_full.shape != (self.n, 10):
+                raise ValueError(f"q_home must have shape ({self.n},10)")
+            q0 = q0_full[ids].clone()
+        if not bool(torch.isfinite(q0).all()):
+            raise ValueError("q_home is non-finite")
+        ks = self.kin.forward_kinematics(base_pos, base_rot, q0)
+        h_batch = state.com_pos[ids, 2] - state.feet_pos[ids, :, 2].mean(dim=1)
+        if not bool(torch.isfinite(h_batch).all()) or bool((h_batch <= 0).any()):
+            raise ValueError("CoM must be higher than the mean foot site")
+        com0 = torch.zeros(ids.numel(), 2, 3, device=self.device)
+        com0[:, :, 0] = state.com_pos[ids, :2]
+        foot_rot0 = self._remove_yaw(ks.site_rot)
+
+        if full:
+            h = float(h_batch.mean()) if lipm_height is None else float(lipm_height)
+            if not math.isfinite(h) or h <= 0:
+                raise ValueError("lipm_height must be finite and positive")
+            self._build_mpc(h)
+            self.scheduler.reset()
+            self.planner.reset(ids, state.feet_pos[ids])
+            self.com_state = com0
+            self.com_z = ks.com[:, 2].clone()
+            self.q_home = q0.clone()
+            self.foot_rot0 = foot_rot0
+            self.ik_base_pos = base_pos
+            self.ik_base_rot = base_rot
+            self.ik_q = q0.clone()
+            self.ik_ks = ks
+            self.last_step = torch.full((self.n,), -1, dtype=torch.long, device=self.device)
+            self.contact = torch.ones((self.n, 2), dtype=torch.bool, device=self.device)
+            self.last_q_cmd = q0.clone()
+            self._first_ik = torch.ones(self.n, dtype=torch.bool, device=self.device)
+            self.initialized = True
+            return
+
+        # Only selected rows are reset. No shared model/gain reconstruction.
+        self.scheduler.reset(ids)
+        self.planner.reset(ids, state.feet_pos[ids])
+        self.com_state[ids] = com0
+        self.com_z[ids] = ks.com[:, 2]
+        self.q_home[ids] = q0
+        self.foot_rot0[ids] = foot_rot0
+        self.ik_base_pos[ids] = base_pos
+        self.ik_base_rot[ids] = base_rot
+        self.ik_q[ids] = q0
+        self._assign_kin_state(self.ik_ks, ids, ks)
+        self.last_step[ids] = -1
+        self.contact[ids] = True
+        self.last_q_cmd[ids] = q0
+        self._first_ik[ids] = True
+
+    def _solve_ik(self, com_des, feet_des):
+        """Keep original initial/warm iteration counts for each environment."""
+        cfg = self.cfg
+        first = self._first_ik
+        if bool(first.all()):
+            return self.ik.solve(
+                self.ik_base_pos, self.ik_base_rot, self.ik_q,
+                com_des, feet_des, self.foot_rot0, self.q_home,
+                iterations=cfg.ik_initial_iterations, ks0=None,
+            )
+        if not bool(first.any()):
+            return self.ik.solve(
+                self.ik_base_pos, self.ik_base_rot, self.ik_q,
+                com_des, feet_des, self.foot_rot0, self.q_home,
+                iterations=cfg.ik_warm_iterations, ks0=self.ik_ks,
+            )
+        # Mixed batch after independent episode resets. Solve only the two
+        # relevant sub-batches, not eight iterations for every environment.
+        # Dynamic index extraction may synchronize CUDA; benchmark in MJLab.
+        base_pos = self.ik_base_pos.clone()
+        base_rot = self.ik_base_rot.clone()
+        q = self.ik_q.clone()
+        ks = type(self.ik_ks)(**{f.name: getattr(self.ik_ks, f.name).clone()
+                                 for f in fields(self.ik_ks)})
+        for mask, iterations, initial in ((first, cfg.ik_initial_iterations, True),
+                                            (~first, cfg.ik_warm_iterations, False)):
+            ids = torch.nonzero(mask, as_tuple=True)[0]
+            p, r, q_sub, ks_sub = self.ik.solve(
+                self.ik_base_pos[ids], self.ik_base_rot[ids], self.ik_q[ids],
+                com_des[ids], feet_des[ids], self.foot_rot0[ids], self.q_home[ids],
+                iterations=iterations,
+                ks0=None if initial else self._slice_kin_state(self.ik_ks, ids),
+            )
+            base_pos[ids], base_rot[ids], q[ids] = p, r, q_sub
+            self._assign_kin_state(ks, ids, ks_sub)
+        return base_pos, base_rot, q, ks
 
     @torch.no_grad()
     def step(self, data, cmd) -> WalkOutput:
-        """Compute joint position targets q_cmd for time t+dt (no physics step)."""
+        """Legacy MuJoCo wrapper. No change to run_common or plotter required."""
         if not self.initialized:
             raise RuntimeError("Call reset(data) before step(data, cmd)")
-        ds = self._data_list(data)
+        return self.step_from_state(self.estimator.update(self._data_list(data)), cmd)
+
+    @torch.no_grad()
+    def step_from_state(self, state: GroundTruthState, cmd) -> WalkOutput:
+        """One controller tick using batched tensors; never advances physics.
+
+        Call exactly once per control interval. The caller owns observation
+        caching and simulation stepping. Returns the same WalkOutput as step.
+        """
+        if not self.initialized:
+            raise RuntimeError("Call reset_from_state or reset before step_from_state")
+        self._check_state(state)
         vel_cmd = self._command(cmd)
         cfg = self.cfg
         B = self.n
         b = torch.arange(B, device=self.device)
         t = self.scheduler.t
-
-        # 1. Ground Truth at current time t_k: world xyz, two feet and relative CoM.
-        gt = self.estimator.update(ds)
+        gt = state
 
         # 2. Contact scheduler + commit new landing + x reanchor.
         j_now = self.scheduler.step_index(t)
@@ -392,12 +505,7 @@ class WalkController:
         com_des = torch.cat((self.com_state[:, :, 0], self.com_z[:, None]), dim=1)
 
         # 7. WBIK. Always retain UNCOMPENSATED warm start.
-        n_iter = cfg.ik_initial_iterations if self._first_ik else cfg.ik_warm_iterations
-        base_pos, base_rot, q_ik, ks = self.ik.solve(
-            self.ik_base_pos, self.ik_base_rot, self.ik_q,
-            com_des, feet_des, self.foot_rot0, self.q_home,
-            iterations=n_iter, ks0=None if self._first_ik else self.ik_ks,
-        )
+        base_pos, base_rot, q_ik, ks = self._solve_ik(com_des, feet_des)
         ik_finite = (
             torch.isfinite(base_pos).all(dim=1)
             & torch.isfinite(base_rot).all(dim=(1, 2))
@@ -411,7 +519,7 @@ class WalkController:
             ks = self.kin.forward_kinematics(base_pos, base_rot, q_ik)
         self.ik_base_pos, self.ik_base_rot = base_pos, base_rot
         self.ik_q, self.ik_ks = q_ik, ks
-        self._first_ik = False
+        self._first_ik.zero_()
 
         # 8. Select one of the three feedforward compensation modes.
         # All quantities refer to t_(k+1); no change to the preceding pipeline.
