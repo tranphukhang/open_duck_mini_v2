@@ -1,22 +1,13 @@
-"""Bo dieu phoi gait controller cho Open Duck Mini V2, 50 Hz.
+"""Gait controller for Open Duck Mini V2, 50 Hz.
 
 Pipeline: MuJoCo GT -> Scheduler -> Footstep/reanchor/CP -> ZMP/LIPM-MPC
-          -> Swing -> Whole-Body IK -> (optional) Load Compensation.
+          -> Swing -> Whole-Body IK -> Load Compensation.
 
-Chay trong thu muc capture_point/ cua repo tranphukhang/open_duck_mini_v2.
-Khong goi mujoco.mj_step() trong controller; vong lap mo phong thuc hien
-nhieu buoc vat ly giua hai lenh 50 Hz.
-
-Tai reset() chi doc goc base va goc 10 khop *mot lan* de khoi tao
-nghiem WBIK/home; phep do CoM/chan trong moi tick chi lay Ground Truth
-qua GroundTruthStateEstimator (KHONG doc joint state/khong FK measurement).
-
-Moi toa do tham chieu nam trong {P}, voi cac truc {P}//{W} cua MuJoCo.
-Reanchor_x dich toa do *ke hoach*, CoM measured duoc quy chieu lai
-qua chan ho tro, nhu walker.py cua anhoang-21/open_duck_isaac.
-KHONG su dung MPC state feedback (mpc_fb_pos/mpc_fb_vel).
+All references use {P}, with axes parallel to MuJoCo {W}.
+No direct MPC state feedback. GT affects CP and reanchor_x only.
+No mj_step() here: the runner advances physics between controller ticks.
+Reset reads base pose and joint angles once; WBIK warm start is uncompensated.
 """
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -33,7 +24,10 @@ from lipm_mpc import LIPMMPC
 from swing_trajectory import SwingTrajectoryGenerator
 from robot_kinematics import RobotKinematics
 from whole_body_IK import WholeBodyIK
-from load_compensation import LoadCompensation, LoadCompensationParams
+from load_compensation import (
+    LoadCompensation, LoadCompensationParams,
+    CompensationMode, COMPENSATION_MODES,
+)
 from state_estimate import GroundTruthStateEstimator
 
 
@@ -67,12 +61,14 @@ class WalkConfig:
     ik_initial_iterations: int = 8
     ik_warm_iterations: int = 1
 
-    # Co the so sanh 2 nhom mo phong chi bang cong tac nay.
-    enable_load_compensation: bool = True
+    # Feedforward load compensation parameters.
     load_gain: float = 1.0        # alpha: 0..1
     servo_kp: float = 13.37       # N*m/rad, MJCF v5
     cop_moment: bool = True
     gravity: float = 9.81
+
+    # Select one of the three experimental cases. Default is full compensation.
+    compensation_mode: CompensationMode = "gravity_wrench_compensation"
 
     def __post_init__(self):
         if self.dt <= 0 or self.period_phase <= 0 or self.shift <= 0:
@@ -87,6 +83,9 @@ class WalkConfig:
             raise ValueError("load_gain must lie in [0, 1]")
         if self.servo_kp <= 0 or self.gravity <= 0:
             raise ValueError("servo_kp and gravity must be positive")
+        if self.compensation_mode not in COMPENSATION_MODES:
+            raise ValueError(f"Invalid compensation_mode {self.compensation_mode!r}; "
+                             f"expected one of {COMPENSATION_MODES}")
 
 
 @dataclass
@@ -94,8 +93,8 @@ class WalkOutput:
     """Outputs for command at t_(k+1), all batched. Foot order L,R."""
     q_cmd: torch.Tensor           # (B,10), commanded rad, clipped to joint limits
     q_ik: torch.Tensor            # (B,10), WBIK before load compensation
-    delta_q_load: torch.Tensor    # (B,10), un-clipped offset rad; zero when disabled
-    tau_load: torch.Tensor        # (B,10), N*m; zero when disabled
+    delta_q_load: torch.Tensor    # (B,10), un-clipped offset rad; zero in baseline
+    tau_load: torch.Tensor        # (B,10), N*m; zero in baseline
     com_des: torch.Tensor         # (B,3), planned CoM in {P}
     feet_des: torch.Tensor        # (B,2,3), planned feet at t_(k+1) in {P}
     contact: torch.Tensor         # (B,2), planned contact at t_(k+1)
@@ -104,22 +103,20 @@ class WalkOutput:
     dcm_error: torch.Tensor       # (B,2), measured - planned at t_k
     reanchor_dx: torch.Tensor     # (B,), shift of planned x at new step
     j_now: torch.Tensor          # (B,), step index at t_k
-    load_enabled: bool           # active flag for this tick
     valid: torch.Tensor          # (B,), finite GT and IK result
+
+    # Inactive terms are zero, not measured physical loads.
+    compensation_mode: CompensationMode
+    tau_gravity: torch.Tensor     # (B,10), gravity compensation
+    tau_contact: torch.Tensor     # (B,10), external contact torque
 
 
 class WalkController:
     """Orchestrate existing gait modules without rewriting their algorithms.
 
-    Usage:
-        ctrl = WalkController(model, num_envs=1, config=WalkConfig())
-        ctrl.reset(data)                    # after setting MuJoCo initial pose
-        out = ctrl.step(data, cmd=[0.08, 0.0])
-        data.ctrl[:] = out.q_cmd[0].cpu().numpy()  # v5 actuator order
-
-    Runtime toggle:
-        ctrl.set_load_compensation(False)  # WBIK only
-        ctrl.set_load_compensation(True)   # WBIK + alpha*tau/Kp
+    Use WalkConfig(compensation_mode="baseline") or
+    "gravity_compensation" or "gravity_wrench_compensation".
+    Runtime mode selection: ctrl.set_compensation_mode(mode).
     """
 
     def __init__(
@@ -167,7 +164,7 @@ class WalkController:
         self.mpc: LIPMMPC | None = None
         self.lipm_height: float | None = None
         self.initialized = False
-        self.load_enabled = bool(c.enable_load_compensation)
+        self.set_compensation_mode(c.compensation_mode)
         self._joint_qpos_adr = [
             int(model.jnt_qposadr[model.joint(name).id]) for name in JOINT_NAMES
         ]
@@ -184,11 +181,11 @@ class WalkController:
         self.contact: torch.Tensor | None = None
         self.last_q_cmd: torch.Tensor | None = None
 
-    def set_load_compensation(self, enabled: bool) -> None:
-        """Switch load compensation ON/OFF, keeping the same planner/MPC/IK."""
-        if not isinstance(enabled, bool):
-            raise TypeError("enabled must be a bool")
-        self.load_enabled = enabled
+    def set_compensation_mode(self, mode: CompensationMode) -> None:
+        """Select one of the three modes without resetting the gait state."""
+        if mode not in COMPENSATION_MODES:
+            raise ValueError(f"Invalid mode {mode!r}; expected one of {COMPENSATION_MODES}")
+        self.compensation_mode = mode
 
     @staticmethod
     def _remove_yaw(foot_rot: torch.Tensor) -> torch.Tensor:
@@ -399,22 +396,22 @@ class WalkController:
         self.ik_q, self.ik_ks = q_ik, ks
         self._first_ik = False
 
-        # 8. Optional feedforward load compensation.
+        # 8. Select one of the three feedforward compensation modes.
+        # All quantities refer to t_(k+1); no change to the preceding pipeline.
         com_acc = self.com_state[:, :, 2]
         zmp = self.com_state[:, :, 0] - com_acc * (self.lipm_height / cfg.gravity)
-        if self.load_enabled and cfg.load_gain > 0:
-            loaded = self.load_comp.compute(
-                q_ik=q_ik, ks=ks, contact=contact_next,
-                feet=feet_des, com_acc=com_acc, zmp=zmp,
-            )
-            q_target = loaded.q_cmd
-            delta_q_load = loaded.delta_q
-            tau_load = loaded.joint_torques
-        else:
-            q_target = q_ik
-            delta_q_load = torch.zeros_like(q_ik)
-            tau_load = torch.zeros_like(q_ik)
+        mode = self.compensation_mode
+        loaded = self.load_comp.compute(
+            q_ik=q_ik, ks=ks, contact=contact_next,
+            feet=feet_des, com_acc=com_acc, zmp=zmp,
+            mode=mode,
+        )
+        q_target = loaded.q_cmd
+        delta_q_load = loaded.delta_q
+        tau_load = loaded.joint_torques
 
+        # Reject nonfinite compensation BEFORE clipping; preserve last safe command.
+        valid = valid & torch.isfinite(q_target).all(dim=1)
         # Respect actuator's joint-position limits, do not send NaNs.
         q_target = torch.minimum(
             torch.maximum(q_target, self.kin.qmin[None, :]), self.kin.qmax[None, :]
@@ -429,5 +426,8 @@ class WalkController:
             tau_load=tau_load, com_des=com_des, feet_des=feet_des,
             contact=contact_next, zmp=zmp, zmp_ref=zmp_ref,
             dcm_error=dcm_error, reanchor_dx=reanchor_dx,
-            j_now=j_now, load_enabled=self.load_enabled, valid=valid,
+            j_now=j_now, valid=valid,
+            compensation_mode=mode,
+            tau_gravity=loaded.tau_gravity,
+            tau_contact=loaded.tau_contact,
         )
