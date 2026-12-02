@@ -27,7 +27,8 @@ CASE_NAMES = {
 }
 
 
-# Keyboard push: W = +world X, A = +world Y.
+# Keyboard push: W = +heading X, A = +heading Y.
+# Sample yaw once at pulse onset; hold the resulting world force fixed.
 PUSH_FORCE = 2.0          # N
 PUSH_DURATION = 0.12      # seconds of simulation time
 PUSH_ARROW_LENGTH = 0.12 # m, visualization only
@@ -57,6 +58,8 @@ class KeyboardPush:
         self.generalized = np.zeros(model.nv, dtype=np.float64)
         self.saved_qfrc = np.zeros(model.nv, dtype=np.float64)
         self.start_time = 0.0
+        self.start_yaw = 0.0
+        self.active_key = None
         self.events = []
 
     def key_callback(self, keycode):
@@ -79,21 +82,36 @@ class KeyboardPush:
                 started = self.pending
                 self.pending = None
                 self.remaining = self.nsteps
-                self.force[:] = (PUSH_FORCE, 0., 0.) if started == "W" else (0., PUSH_FORCE, 0.)
+                # Refresh kinematics BEFORE reading yaw: mj_step may leave
+                # Cartesian poses at the previous integration state.
+                mujoco.mj_kinematics(self.model, data)
+                R = data.xmat[self.base_id].reshape(3, 3)
+                # Heading is the horizontal projection of base +X.
+                # Near a vertical forward axis, use projected base +Y instead.
+                if math.hypot(R[0, 0], R[1, 0]) > 1e-8:
+                    self.start_yaw = math.atan2(R[1, 0], R[0, 0])
+                else:
+                    self.start_yaw = math.atan2(-R[0, 1], R[1, 1])
+                c, sn = math.cos(self.start_yaw), math.sin(self.start_yaw)
+                self.force[:] = (PUSH_FORCE*c, PUSH_FORCE*sn, 0.) if started == "W" else (-PUSH_FORCE*sn, PUSH_FORCE*c, 0.)
+                self.active_key = started
                 self.start_time = float(data.time)
                 self.events.append((self.start_time, started))
             active = self.remaining > 0
         if started is not None:
-            axis = "+X" if started == "W" else "+Y"
+            axis = "+X_H" if started == "W" else "+Y_H"
             print(f"[PUSH] t={self.start_time:.4f} s | {started}: {axis}, "
-                  f"{PUSH_FORCE:g} N, {PUSH_DURATION:g} s")
+                  f"{PUSH_FORCE:g} N, {PUSH_DURATION:g} s | "
+                  f"yaw={math.degrees(self.start_yaw):.2f} deg | "
+                  f"f_W=({self.force[0]:.3f}, {self.force[1]:.3f}, 0) N")
         if not active:
             mujoco.mj_step(self.model, data)
             return
 
         # Refresh positional kinematics at current qpos before evaluating the
         # whole-robot CoM and the Jacobian. mj_step will compute full dynamics.
-        mujoco.mj_kinematics(self.model, data)
+        if started is None:
+            mujoco.mj_kinematics(self.model, data)
         mujoco.mj_comPos(self.model, data)
         point = data.subtree_com[self.base_id].copy()
         self.generalized.fill(0.0)
@@ -111,6 +129,7 @@ class KeyboardPush:
             self.remaining -= 1
             if self.remaining == 0:
                 self.force.fill(0.0)
+                self.active_key = None
 
     def draw(self, viewer, data):
         """Draw only while the pulse is active. Caller holds viewer.lock()."""
@@ -123,7 +142,7 @@ class KeyboardPush:
             return
         start = np.asarray(data.subtree_com[self.base_id], dtype=np.float64).copy()
         end = start + PUSH_ARROW_LENGTH * self.force / PUSH_FORCE
-        rgba = np.array([1., .15, .12, 1.] if self.force[0] > 0
+        rgba = np.array([1., .15, .12, 1.] if self.active_key == "W"
                         else [.12, .45, 1., 1.], dtype=np.float32)
         arrow = scene.geoms[0]
         mujoco.mjv_initGeom(arrow, mujoco.mjtGeom.mjGEOM_ARROW,
@@ -139,6 +158,7 @@ class KeyboardPush:
             self.pending = None
             self.remaining = 0
             self.force.fill(0.0)
+            self.active_key = None
 
 
 def find_mjcf(xml_path: str | None) -> Path:
@@ -231,7 +251,8 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     viewer_ctx = nullcontext(None)
     if not args.no_gui:
         from mujoco import viewer as mj_viewer
-        print("Keyboard push: W = +X (red), A = +Y (blue), 5 N / 0.12 s")
+        print(f"Keyboard push: W = +X_H (red), A = +Y_H (blue), "
+              f"{PUSH_FORCE:g} N / {PUSH_DURATION:g} s; heading fixed at pulse onset")
         viewer_ctx = mj_viewer.launch_passive(model, data, key_callback=push.key_callback)
 
     num_valid = num_run = 0
