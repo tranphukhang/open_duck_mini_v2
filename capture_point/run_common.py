@@ -184,6 +184,26 @@ def initialize_simulation(model: mujoco.MjModel, data: mujoco.MjData) -> None:
     mujoco.mj_forward(model, data)
 
 
+def smoothstep5(s: float) -> float:
+    """Quintic interpolation with zero first and second endpoint derivatives."""
+    s = min(1.0, max(0.0, float(s)))
+    return s**3 * (10.0 + s * (-15.0 + 6.0 * s))
+
+
+def velocity_reference(t: float, vx: float, vy: float, duration: float,
+                       ramp_up: float = 0.8, ramp_down: float = 0.8) -> list[float]:
+    """Horizontal velocity command at controller time t_k, in m/s.
+
+    A zero ramp duration disables that edge. The caller validates that
+    the ramp durations are nonnegative and their sum does not exceed duration.
+    This shapes only the velocity command; it does not stop the gait scheduler.
+    """
+    up = smoothstep5(t / ramp_up) if ramp_up > 0.0 else 1.0
+    down = smoothstep5((duration - t) / ramp_down) if ramp_down > 0.0 else 1.0
+    scale = up * down
+    return [vx * scale, vy * scale]
+
+
 def parse_args(mode: CompensationMode, argv: list[str] | None = None):
     if mode not in COMPENSATION_MODES:
         raise ValueError(f"Invalid compensation mode: {mode!r}")
@@ -193,6 +213,10 @@ def parse_args(mode: CompensationMode, argv: list[str] | None = None):
     parser.add_argument("--duration", type=float, default=8.0, help="Thoi gian mo phong [s]")
     parser.add_argument("--vx", type=float, default=0.06, help="Van toc X dat [m/s]")
     parser.add_argument("--vy", type=float, default=0.0, help="Van toc Y dat [m/s]")
+    parser.add_argument("--ramp-up", type=float, default=0.8,
+                        help="Thoi gian tang toc smoothstep [s]; 0 = tat noi suy")
+    parser.add_argument("--ramp-down", type=float, default=0.8,
+                        help="Thoi gian giam toc smoothstep [s]; 0 = tat noi suy")
     parser.add_argument("--speed", type=float, default=1.0, help="Toc do xem: 1=real time")
     parser.add_argument("--xml", type=str, default=None, help="Duong dan toi MJCF scene")
     camera = parser.add_mutually_exclusive_group()
@@ -205,10 +229,14 @@ def parse_args(mode: CompensationMode, argv: list[str] | None = None):
     parser.add_argument("--no-gui", action="store_true", help="Khong mo MuJoCo Viewer")
     parser.add_argument("--no-plot", action="store_true", help="Khong ghi va hien thi do thi")
     args = parser.parse_args(argv)
-    if not all(math.isfinite(x) for x in (args.duration, args.vx, args.vy, args.speed)):
+    if not all(math.isfinite(x) for x in (args.duration, args.vx, args.vy, args.speed, args.ramp_up, args.ramp_down)):
         parser.error("Tat ca gia tri tham so phai huu han")
     if args.duration <= 0 or args.speed <= 0:
         parser.error("--duration va --speed phai > 0")
+    if args.ramp_up < 0 or args.ramp_down < 0:
+        parser.error("--ramp-up va --ramp-down phai >= 0")
+    if args.ramp_up + args.ramp_down > args.duration + 1e-12:
+        parser.error("Tong thoi gian tang/giam toc khong duoc vuot --duration")
     return args
 
 
@@ -225,7 +253,6 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     controller = WalkController(model, num_envs=1, config=config, device="cpu")
     controller.reset(data)
     plotter = None if args.no_plot else WalkPlotter(controller, case_name=case_name)
-    cmd = [args.vx, args.vy]
 
     act_ids = np.asarray([model.actuator(name).id for name in JOINT_NAMES], dtype=int)
     if len(act_ids) != 10 or len(np.unique(act_ids)) != 10 or np.any(act_ids < 0):
@@ -243,6 +270,7 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     print(f"Open Duck Mini V2 - {case_name}")
     print(f"MJCF: {xml}")
     print(f"vx={args.vx:.3f} m/s, vy={args.vy:.3f} m/s, T={args.duration:.2f} s")
+    print(f"Velocity profile: ramp up={args.ramp_up:g} s, ramp down={args.ramp_down:g} s")
     print(f"control dt={config.dt:.4f} s; physics dt={physics_dt:.4f} s; steps/cmd={nsub}")
     print(f"Compensation mode: {controller.compensation_mode}, gain={config.load_gain:.2f}")
     print("=" * 65)
@@ -280,6 +308,9 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
                 break
 
             wall_start = time.perf_counter()
+            t_cmd = float(data.time) - initial_time
+            cmd = velocity_reference(t_cmd, args.vx, args.vy, args.duration,
+                                     args.ramp_up, args.ramp_down)
             out = controller.step(data, cmd)
             q_target = out.q_cmd[0].detach().cpu().numpy().astype(np.float64)
             if q_target.shape != (10,) or not np.isfinite(q_target).all():
