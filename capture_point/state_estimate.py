@@ -12,6 +12,14 @@ import numpy as np
 import torch
 
 
+def _check_origins(com_pos_w, env_origins_w):
+    if (com_pos_w.ndim != 2 or com_pos_w.shape[1] != 3 or
+            env_origins_w.shape != com_pos_w.shape or
+            env_origins_w.device != com_pos_w.device or
+            env_origins_w.dtype != com_pos_w.dtype):
+        raise ValueError("env_origins_w must match com_pos_w (B,3), device and dtype")
+
+
 @dataclass
 class GroundTruthState:
     """Ground Truth in {P}; foot order: left, right."""
@@ -20,6 +28,18 @@ class GroundTruthState:
     feet_pos: torch.Tensor               # (B,2,3), m
     com_relative_to_feet: torch.Tensor    # (B,2,3), m
     valid: torch.Tensor                  # (B,), bool
+
+    @classmethod
+    def from_world_tensors(cls, com_pos_w, com_vel_w, feet_pos_w, env_origins_w, *, valid=None):
+        """Convert world positions to per-environment fixed origins.
+
+        All tensors stay on device; axes remain parallel to world. Origins
+        must be fixed for the episode (not the moving root position).
+        Velocities are unchanged by a constant translation.
+        """
+        _check_origins(com_pos_w, env_origins_w)
+        return cls.from_tensors(com_pos_w - env_origins_w, com_vel_w,
+                                feet_pos_w - env_origins_w[:, None, :], valid=valid)
 
     @classmethod
     def from_tensors(cls, com_pos, com_vel, feet_pos, *, valid=None):
@@ -49,6 +69,16 @@ class RobotState(GroundTruthState):
     base_pos: torch.Tensor                # (B,3), root link origin, not root CoM
     base_rot: torch.Tensor                # (B,3,3), R_PB
     joint_pos: torch.Tensor               # (B,10), rad; JOINT_NAMES order
+
+    @classmethod
+    def from_world_tensors(cls, com_pos_w, com_vel_w, feet_pos_w, base_pos_w,
+                           base_rot_w, joint_pos, env_origins_w, *, valid=None):
+        """Full reset state in the environment-local, world-aligned frame."""
+        _check_origins(com_pos_w, env_origins_w)
+        return cls.from_tensors(com_pos_w - env_origins_w, com_vel_w,
+                                feet_pos_w - env_origins_w[:, None, :],
+                                base_pos_w - env_origins_w, base_rot_w,
+                                joint_pos, valid=valid)
 
     @classmethod
     def from_tensors(cls, com_pos, com_vel, feet_pos, base_pos, base_rot, joint_pos, *, valid=None):

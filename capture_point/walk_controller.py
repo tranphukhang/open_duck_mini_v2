@@ -143,6 +143,8 @@ class WalkController:
         self.model = model
         self.n = int(num_envs)
         self.device = torch.device(device)
+        if self.device.type == "cuda" and self.device.index is None:
+            self.device = torch.device("cuda", torch.cuda.current_device())
         self.cfg = config if config is not None else WalkConfig()
         c = self.cfg
 
@@ -192,7 +194,12 @@ class WalkController:
         self.last_step: torch.Tensor | None = None
         self.contact: torch.Tensor | None = None
         self.last_q_cmd: torch.Tensor | None = None
-        self._first_ik: torch.Tensor | None = None  # (B,), per-environment
+        self._first_ik: torch.Tensor | None = None  # (B,), diagnostic mask
+        # CPU metadata changes only at reset boundaries; no GPU scalar reads
+        # or dynamic index extraction in the control tick.
+        self._pending_initial: set[int] = set()
+        self._initial_ids: torch.Tensor | None = None
+        self._warm_ids: torch.Tensor | None = None
 
     def set_compensation_mode(self, mode: CompensationMode) -> None:
         """Select one of the three modes without resetting the gait state."""
@@ -224,9 +231,14 @@ class WalkController:
         val = torch.as_tensor(cmd, dtype=torch.float32, device=self.device)
         if val.shape == (2,):
             val = val.unsqueeze(0).expand(self.n, -1)
-        if val.shape != (self.n, 2) or not torch.isfinite(val).all():
-            raise ValueError(f"cmd must be finite and have shape (2,) or ({self.n},2)")
-        return val
+        if val.shape != (self.n, 2):
+            raise ValueError(f"cmd must have shape (2,) or ({self.n},2)")
+        finite = torch.isfinite(val).all(dim=1)
+        # Preserve the legacy CPU error behavior. On CUDA, isolate a bad
+        # command to its own environment without synchronizing every tick.
+        if val.device.type == "cpu" and not bool(finite.all()):
+            raise ValueError("cmd must be finite")
+        return torch.where(finite[:, None], val, torch.zeros_like(val)), finite
 
     def _check_state(self, state: GroundTruthState, *, full=False):
         """Validate the tensor interface without reading GPU values on the CPU."""
@@ -271,6 +283,26 @@ class WalkController:
     def _assign_kin_state(dst, ids, src):
         for f in fields(dst):
             getattr(dst, f.name)[ids] = getattr(src, f.name)
+
+    def _prepare_ik_groups(self, *, full=False, ids=None):
+        """Cache index groups once per reset, not once per control tick.
+
+        Reset IDs may originate on CUDA; copying them to CPU here is an
+        intentional reset-time synchronization. Multiple resets before the
+        next tick accumulate in the pending set.
+        """
+        if full:
+            self._pending_initial = set(range(self.n))
+        else:
+            self._pending_initial.update(ids.detach().cpu().tolist())
+        count = len(self._pending_initial)
+        if count == 0 or count == self.n:
+            self._initial_ids = self._warm_ids = None
+        else:
+            initial = sorted(self._pending_initial)
+            warm = [i for i in range(self.n) if i not in self._pending_initial]
+            self._initial_ids = torch.tensor(initial, dtype=torch.long, device=self.device)
+            self._warm_ids = torch.tensor(warm, dtype=torch.long, device=self.device)
 
     @torch.no_grad()
     def reset(self, data, q_home=None) -> None:
@@ -352,6 +384,7 @@ class WalkController:
             self.contact = torch.ones((self.n, 2), dtype=torch.bool, device=self.device)
             self.last_q_cmd = q0.clone()
             self._first_ik = torch.ones(self.n, dtype=torch.bool, device=self.device)
+            self._prepare_ik_groups(full=True)
             self.initialized = True
             return
 
@@ -370,18 +403,19 @@ class WalkController:
         self.contact[ids] = True
         self.last_q_cmd[ids] = q0
         self._first_ik[ids] = True
+        self._prepare_ik_groups(ids=ids)
 
     def _solve_ik(self, com_des, feet_des):
         """Keep original initial/warm iteration counts for each environment."""
         cfg = self.cfg
-        first = self._first_ik
-        if bool(first.all()):
+        count = len(self._pending_initial)
+        if count == self.n:
             return self.ik.solve(
                 self.ik_base_pos, self.ik_base_rot, self.ik_q,
                 com_des, feet_des, self.foot_rot0, self.q_home,
                 iterations=cfg.ik_initial_iterations, ks0=None,
             )
-        if not bool(first.any()):
+        if count == 0:
             return self.ik.solve(
                 self.ik_base_pos, self.ik_base_rot, self.ik_q,
                 com_des, feet_des, self.foot_rot0, self.q_home,
@@ -389,15 +423,14 @@ class WalkController:
             )
         # Mixed batch after independent episode resets. Solve only the two
         # relevant sub-batches, not eight iterations for every environment.
-        # Dynamic index extraction may synchronize CUDA; benchmark in MJLab.
+        # Index tensors were prepared during reset, outside the control tick.
         base_pos = self.ik_base_pos.clone()
         base_rot = self.ik_base_rot.clone()
         q = self.ik_q.clone()
         ks = type(self.ik_ks)(**{f.name: getattr(self.ik_ks, f.name).clone()
                                  for f in fields(self.ik_ks)})
-        for mask, iterations, initial in ((first, cfg.ik_initial_iterations, True),
-                                            (~first, cfg.ik_warm_iterations, False)):
-            ids = torch.nonzero(mask, as_tuple=True)[0]
+        for ids, iterations, initial in ((self._initial_ids, cfg.ik_initial_iterations, True),
+                                         (self._warm_ids, cfg.ik_warm_iterations, False)):
             p, r, q_sub, ks_sub = self.ik.solve(
                 self.ik_base_pos[ids], self.ik_base_rot[ids], self.ik_q[ids],
                 com_des[ids], feet_des[ids], self.foot_rot0[ids], self.q_home[ids],
@@ -425,12 +458,15 @@ class WalkController:
         if not self.initialized:
             raise RuntimeError("Call reset_from_state or reset before step_from_state")
         self._check_state(state)
-        vel_cmd = self._command(cmd)
+        vel_cmd, cmd_valid = self._command(cmd)
         cfg = self.cfg
         B = self.n
         b = torch.arange(B, device=self.device)
         t = self.scheduler.t
-        gt = state
+        # Invalid CUDA command rows hold the previous output and do not
+        # inject non-finite commands into the planner. Validity is per env.
+        gt = GroundTruthState(state.com_pos, state.com_vel, state.feet_pos,
+                              state.com_relative_to_feet, state.valid & cmd_valid)
 
         # 2. Contact scheduler + commit new landing + x reanchor.
         j_now = self.scheduler.step_index(t)
@@ -515,11 +551,20 @@ class WalkController:
         base_pos = torch.where(ik_finite[:, None], base_pos, self.ik_base_pos)
         base_rot = torch.where(ik_finite[:, None, None], base_rot, self.ik_base_rot)
         q_ik = torch.where(ik_finite[:, None], q_ik, self.ik_q)
-        if not bool(ik_finite.all()):
-            ks = self.kin.forward_kinematics(base_pos, base_rot, q_ik)
+        # Select the cached FK of the last safe configuration for failed
+        # rows. This is equivalent to recomputing FK at the held pose, and
+        # avoids a device-to-host condition and a second full-batch FK.
+        ks = type(ks)(**{
+            f.name: torch.where(
+                ik_finite.reshape(self.n, *([1] * (getattr(ks, f.name).ndim - 1))),
+                getattr(ks, f.name), getattr(self.ik_ks, f.name))
+            for f in fields(ks)
+        })
         self.ik_base_pos, self.ik_base_rot = base_pos, base_rot
         self.ik_q, self.ik_ks = q_ik, ks
         self._first_ik.zero_()
+        self._pending_initial.clear()
+        self._initial_ids = self._warm_ids = None
 
         # 8. Select one of the three feedforward compensation modes.
         # All quantities refer to t_(k+1); no change to the preceding pipeline.

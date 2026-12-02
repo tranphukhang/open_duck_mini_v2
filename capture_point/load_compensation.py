@@ -96,7 +96,21 @@ class LoadCompensation:
             raise ValueError("kin.desc and kin.mass have incompatible shapes")
 
         # First five joints belong to the left leg, last five to the right.
-        self.joint_to_foot = torch.tensor([0] * 5 + [1] * 5, dtype=torch.long)
+        self.joint_to_foot = torch.tensor([0] * 5 + [1] * 5, dtype=torch.long,
+                                          device=kin.mass.device)
+        # Cache tiny constants on the compute device. Rebuild only if the
+        # scalar parameter, dtype or device actually changes.
+        self._constant_cache = {}
+        self._constant("cop_out", kin.mass, (p.zmp_offset_out, -p.zmp_offset_out))
+        self._constant("gravity_up", kin.mass, (0.0, 0.0, p.gravity))
+
+    def _constant(self, name, like, values):
+        key = (like.device, like.dtype, values)
+        entry = self._constant_cache.get(name)
+        if entry is None or entry[0] != key:
+            entry = (key, like.new_tensor(values))
+            self._constant_cache[name] = entry
+        return entry[1]
 
     def compute_total_force(self, com_acc: torch.Tensor) -> torch.Tensor:
         """Total planned ground reaction force: m*[ax, ay, g], (B,3)."""
@@ -163,7 +177,7 @@ class LoadCompensation:
         contact = contact.to(torch.bool)
         both = contact[:, 0] & contact[:, 1]
         d = zmp[:, None, :] - feet[:, :, :2]
-        out = d.new_tensor([self.params.zmp_offset_out, -self.params.zmp_offset_out])
+        out = self._constant("cop_out", d, (self.params.zmp_offset_out, -self.params.zmp_offset_out))
         dx = d[..., 0].clamp(-self.params.zmp_box_back, self.params.zmp_box_front)
         dy_pre = torch.where(both[:, None], out[None, :].expand_as(d[..., 1]), d[..., 1])
         dy = (dy_pre - out[None, :]).clamp(
@@ -193,7 +207,7 @@ class LoadCompensation:
         )
         msum = wd.sum(dim=1)[None, :, None]
         mc = torch.einsum("jb,nbk->njk", wd, ks.com_body)
-        up = ks.com_body.new_tensor([0.0, 0.0, self.params.gravity])
+        up = self._constant("gravity_up", ks.com_body, (0.0, 0.0, self.params.gravity))
         grav = torch.cross(mc - msum * ks.anchor, up.expand_as(mc), dim=-1)
         return (ks.axis * grav).sum(dim=-1)
 
