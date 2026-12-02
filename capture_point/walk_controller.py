@@ -111,6 +111,14 @@ class WalkOutput:
     tau_gravity: torch.Tensor     # (B,10), gravity compensation
     tau_contact: torch.Tensor     # (B,10), external contact torque
 
+    # CP diagnostics at t_k (before MPC and physics), in metres.
+    cp_time: torch.Tensor           # (B,), scheduler time at calculation
+    cp_raw: torch.Tensor            # (B,2), K_CP * DCM error
+    cp_deadzone: torch.Tensor       # (B,2), after dead zone
+    cp_limited: torch.Tensor        # (B,2), after saturation
+    cp_landing_offset: torch.Tensor # (B,2), stored landing minus nominal
+    cp_adjust_allowed: torch.Tensor # (B,), landing update permitted this tick
+
 
 class WalkController:
     """Orchestrate existing gait modules without rewriting their algorithms.
@@ -348,12 +356,18 @@ class WalkController:
         )
 
         # 4. CP correction, only while landing adjustment is still possible.
-        correction = self.capture_point.compute_correction(dcm_error)
+        correction_raw, correction_dz, correction = (
+            self.capture_point.compute_correction_components(dcm_error)
+        )
         nominal = self.planner.nominal_landing
         stance_y = self.planner.feet_start[b, stance, 1]
         corrected = self.capture_point.correct_landing(nominal, correction, stance, stance_y)
         adjust = self.scheduler.allow_footstep_adjust(t, j_now) & gt.valid
         self.planner.set_landing(corrected, adjust)
+        # Record the actual planner target, including width constraint and
+        # the previously held target if adjustment is no longer permitted.
+        cp_landing_offset = (self.planner.updated_landing - nominal)[:, :2].clone()
+        cp_time = t.clone()
 
         # 5. Generate horizon ZMP and update LIPM CoM at time t_(k+1).
         footsteps, j_base = self.planner.footstep_sequence(j_now, vel_cmd)
@@ -432,4 +446,10 @@ class WalkController:
             compensation_mode=mode,
             tau_gravity=loaded.tau_gravity,
             tau_contact=loaded.tau_contact,
+            cp_time=cp_time,
+            cp_raw=correction_raw,
+            cp_deadzone=correction_dz,
+            cp_limited=correction,
+            cp_landing_offset=cp_landing_offset,
+            cp_adjust_allowed=adjust,
         )

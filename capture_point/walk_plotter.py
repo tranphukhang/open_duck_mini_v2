@@ -9,6 +9,7 @@ The plotted DCM is not output.dcm_error, which belongs to the previous tick.
 ZMP: predicted LIPM-MPC output and measured foot-ground contact wrench.
 Actual ZMP uses the same support-anchor translation as CoM. No contact or
 insufficient normal force produces NaN (a gap in the figure).
+CP diagnostics are recorded at controller time t[k], not the post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
 from __future__ import annotations
@@ -57,6 +58,13 @@ class WalkPlotData:
     ground_normal_force: np.ndarray  # (T,), total measured foot-ground Fz, N
     valid: np.ndarray                # (T,), controller validity flag
     compensation_mode: np.ndarray    # (T,), mode for each recorded sample
+    cp_time: np.ndarray              # (T,), controller time before physics, s
+    cp_raw: np.ndarray               # (T,2), after CP gain, m
+    cp_deadzone: np.ndarray          # (T,2), after dead zone, m
+    cp_limited: np.ndarray           # (T,2), after saturation, m
+    cp_landing_offset: np.ndarray    # (T,2), stored landing minus nominal, m
+    cp_adjust_allowed: np.ndarray    # (T,), update permission
+    cp_step_active: np.ndarray       # (T,), false during initial shift
 
 
 class WalkPlotter:
@@ -237,6 +245,13 @@ class WalkPlotter:
             "ground_normal_force": ground_fz,
             "valid": bool(output.valid[i].item()),
             "compensation_mode": str(output.compensation_mode),
+            "cp_time": float(output.cp_time[i].item()),
+            "cp_raw": self._float_array(output.cp_raw[i]),
+            "cp_deadzone": self._float_array(output.cp_deadzone[i]),
+            "cp_limited": self._float_array(output.cp_limited[i]),
+            "cp_landing_offset": self._float_array(output.cp_landing_offset[i]),
+            "cp_adjust_allowed": bool(output.cp_adjust_allowed[i].item()),
+            "cp_step_active": bool(output.j_now[i].item() >= 0),
         }
         for key, value in sample.items():
             if key == "compensation_mode":
@@ -389,7 +404,44 @@ class WalkPlotter:
                             f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
         fig6.tight_layout(rect=(0, 0, 1, 0.92))
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6]
+        # Figure 7: record the actual CP pipeline at t[k], not the DCM
+        # reconstructed at t[k+1]. Use mm for readability. No initial-shift
+        # landing target is shown, and held ticks are explicitly marked.
+        fig7, axes7 = plt.subplots(2, 2, figsize=(14, 8), sharex=True,
+                                  constrained_layout=False)
+        fig7.suptitle(f"{self.case_name} | Capture Point: Dead Zone / Saturation / Landing",
+                      fontweight="bold")
+        cp_t = a.cp_time
+        dz_mm = 1000.0 * self._float_array(self.controller.capture_point.step_deadzone)
+        lim_mm = 1000.0 * self._float_array(self.controller.capture_point.step_limit)
+        gain = self._float_array(self.controller.capture_point.step_gain)
+        active = a.cp_step_active
+        held = active & ~a.cp_adjust_allowed
+        for j, name in enumerate("xy"):
+            ax = axes7[0, j]
+            ax.plot(cp_t, 1000 * a.cp_raw[:, j], linewidth=1.2, label="Raw (K_CP * e_DCM)")
+            ax.plot(cp_t, 1000 * a.cp_deadzone[:, j], "--", linewidth=1.3, label="After dead zone")
+            ax.plot(cp_t, 1000 * a.cp_limited[:, j], ":", linewidth=2.0, label="After saturation")
+            if dz_mm[j] > 0:
+                ax.axhspan(-dz_mm[j], dz_mm[j], color="0.5", alpha=0.10,
+                           label="Dead zone (raw input)")
+            ax.axhline(lim_mm[j], color="black", linestyle="--", linewidth=0.8, label="CP limit")
+            ax.axhline(-lim_mm[j], color="black", linestyle="--", linewidth=0.8, label="_nolegend_")
+            self._style_axis(ax, f"CP {name.upper()} | K={gain[j]:g}, dz={dz_mm[j]:g} mm", "Correction (mm)")
+            ax.set_xlabel("")
+
+            ax = axes7[1, j]
+            limited = np.where(active, 1000 * a.cp_limited[:, j], np.nan)
+            landing = np.where(active, 1000 * a.cp_landing_offset[:, j], np.nan)
+            ax.plot(cp_t, limited, "--", linewidth=1.3, label="CP after saturation")
+            ax.plot(cp_t, landing, linewidth=1.7, label="Stored landing - nominal")
+            ax.plot(cp_t[held], landing[held], "o", markersize=3.2,
+                    color="black", linestyle="none", label="Update blocked / held")
+            self._style_axis(ax, f"Landing offset {name.upper()}", "Offset (mm)")
+            ax.set_xlabel("Controller time t_k (s)")
+        fig7.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.5)
+
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7]
         return self.figures
 
     def show(self, block: bool = True):

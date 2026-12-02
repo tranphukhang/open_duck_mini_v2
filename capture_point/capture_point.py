@@ -48,7 +48,8 @@ class CapturePoint:
         return dcm_meas, dcm_plan, dcm_error
 
     # Tính độ hiệu chỉnh vị trí đặt chân từ sai số DCM
-    def compute_correction(self, dcm_error):
+    def compute_correction_components(self, dcm_error):
+        """Return raw, after dead zone, and saturated correction (B,2), m."""
         # dcm_error: (B, 2) - Sai số DCM theo hai trục X/Y
         correction_raw = self.step_gain * dcm_error
 
@@ -61,7 +62,11 @@ class CapturePoint:
         # Giới hạn độ hiệu chỉnh theo từng trục X/Y
         correction = torch.clamp(correction_dz, min=-self.step_limit, max=self.step_limit)
 
-        return correction
+        return correction_raw, correction_dz, correction
+
+    def compute_correction(self, dcm_error):
+        """Preserve the original public interface."""
+        return self.compute_correction_components(dcm_error)[2]
 
     # Hiệu chỉnh vị trí tiếp đất và giới hạn bề rộng bước chân
     def correct_landing(self, nominal_landing, correction, stance, stance_y):
