@@ -1,24 +1,13 @@
+"""RAM-only plotting for the three Open Duck Mini V2 compensation experiments.
 
-"""Ghi dữ liệu trong RAM và hiển thị đồ thị Open Duck Mini V2.
+Called by run_common.py after each physics interval. Matplotlib is imported
+only when figures are created, after the MuJoCo viewer has closed.
 
-Sử dụng cho:
-    run_walk_load_on.py
-    run_walk_load_off.py
-
-Không ghi CSV, PNG hoặc các tệp kết quả.
-
-Đồng bộ thời điểm lấy mẫu:
-    out = controller.step(data, cmd)
-    data.ctrl[...] = out.q_cmd[0]
-
-    for ...:
-        mujoco.mj_step(model, data)
-
-    plotter.record(out, data, cmd)
-
-Dữ liệu tham chiếu và thực tế được lấy tại t[k+1].
+Positions: support-anchored planning coordinates, consistent with run_common.
+DCM: planned CoM + MPC velocity/omega; actual anchored CoM + GT velocity/omega.
+The plotted DCM is not output.dcm_error, which belongs to the previous tick.
+No filtering, shifting, CSV export or image saving is performed here.
 """
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,646 +15,244 @@ from typing import Any
 
 import numpy as np
 
-
 JOINT_NAMES = (
-    "L_hip_yaw",
-    "L_hip_roll",
-    "L_hip_pitch",
-    "L_knee",
-    "L_ankle",
-    "R_hip_yaw",
-    "R_hip_roll",
-    "R_hip_pitch",
-    "R_knee",
-    "R_ankle",
+    "L_hip_yaw", "L_hip_roll", "L_hip_pitch", "L_knee", "L_ankle",
+    "R_hip_yaw", "R_hip_roll", "R_hip_pitch", "R_knee", "R_ankle",
 )
 
+CASE_NAMES = {
+    "baseline": "Baseline",
+    "gravity_compensation": "Gravity Compensation",
+    "gravity_wrench_compensation": "Gravity & Wrench Compensation",
+}
 
-# ============================================================
-# Data structure
-# ============================================================
 
 @dataclass
 class WalkPlotData:
-
+    """One row per control interval; angles in rad, torques in N*m."""
     time: np.ndarray
+    com_plan: np.ndarray             # (T,3), m
+    com_actual: np.ndarray           # (T,3), support-anchored, m
+    velocity_ref: np.ndarray         # (T,2), user command, m/s
+    velocity_actual: np.ndarray      # (T,2), GT CoM, m/s
+    joint_ref_ik: np.ndarray         # (T,10), before compensation
+    joint_actual: np.ndarray         # (T,10), measured joint angle
+    dcm_plan: np.ndarray             # (T,2), m
+    dcm_actual: np.ndarray           # (T,2), m
+    velocity_plan: np.ndarray        # (T,2), MPC velocity, m/s
+    joint_cmd: np.ndarray            # (T,10), final clipped/held command
+    delta_q_load: np.ndarray         # (T,10), theoretical offset before clipping
+    tau_gravity: np.ndarray          # (T,10), used gravity term
+    tau_contact: np.ndarray          # (T,10), external contact torque, NOT negated
+    tau_load: np.ndarray             # (T,10), unscaled tau_g - tau_contact
+    contact: np.ndarray              # (T,2), planned support flags
+    zmp_plan: np.ndarray             # (T,2), LIPM-MPC ZMP, m
+    valid: np.ndarray                # (T,), controller validity flag
+    compensation_mode: np.ndarray    # (T,), mode for each recorded sample
 
-    # CoM position in planning frame {P}
-    com_plan: np.ndarray
-    com_actual: np.ndarray
-
-    # CoM velocity
-    velocity_ref: np.ndarray
-    velocity_actual: np.ndarray
-
-    # Joint position
-    joint_ref_ik: np.ndarray
-    joint_actual: np.ndarray
-
-    # DCM in planning frame {P}
-    dcm_plan: np.ndarray
-    dcm_actual: np.ndarray
-
-
-# ============================================================
-# Walk Plotter
-# ============================================================
 
 class WalkPlotter:
-
-    def __init__(
-        self,
-        controller: Any,
-        env_index: int = 0,
-        case_name: str = "LOAD ON",
-    ):
-
+    def __init__(self, controller: Any, env_index: int = 0,
+                 case_name: str | None = None):
         if not controller.initialized:
-            raise ValueError(
-                "Phải gọi controller.reset() trước WalkPlotter()."
-            )
-
+            raise ValueError("Call controller.reset() before WalkPlotter().")
         if not 0 <= env_index < controller.n:
-            raise ValueError(
-                "env_index vượt khỏi batch của controller."
-            )
-
+            raise ValueError("env_index outside controller batch")
         self.controller = controller
         self.env_index = int(env_index)
-        self.case_name = str(case_name)
-
+        mode = controller.compensation_mode
+        self.case_name = str(case_name if case_name is not None else CASE_NAMES[mode])
         model = controller.model
-
-        # Địa chỉ qpos của 10 khớp.
-        self.qpos_addresses = np.array(
-            [
-                int(model.jnt_qposadr[model.joint(j).id])
-                for j in JOINT_NAMES
-            ],
-            dtype=int,
-        )
-
-        # Thông số LIPM.
+        self.qpos_addresses = np.array([
+            int(model.jnt_qposadr[model.joint(j).id]) for j in JOINT_NAMES
+        ], dtype=int)
         self.lipm_height = float(controller.lipm_height)
         self.omega = float(controller.capture_point.omega)
-
         if not np.isfinite(self.omega) or self.omega <= 0:
-            raise ValueError(
-                "omega LIPM phải hữu hạn và dương."
-            )
-
-        # Lưu dữ liệu trong RAM.
-        self._samples: list[
-            dict[str, np.ndarray | float]
-        ] = []
-
+            raise ValueError("LIPM omega must be finite and positive")
+        self._samples: list[dict[str, Any]] = []
         self.figures = []
-
-    # ========================================================
-    # Convert Torch/NumPy to independent NumPy array
-    # ========================================================
 
     @staticmethod
     def _to_numpy(value):
-
         if hasattr(value, "detach"):
             return value.detach().cpu().numpy().copy()
-
         return np.asarray(value).copy()
 
-    # ========================================================
-    # Record simulation data
-    # ========================================================
+    @classmethod
+    def _float_array(cls, value):
+        return np.asarray(cls._to_numpy(value), dtype=np.float64)
 
-    def record(
-        self,
-        output: Any,
-        data: Any,
-        velocity_cmd: Any,
-    ) -> None:
-
-        """
-        Ghi dữ liệu sau khi MuJoCo tiến đến t[k+1].
-
-        output:
-            WalkOutput từ controller.step().
-
-        data:
-            MuJoCo MjData sau mj_step().
-
-        velocity_cmd:
-            Vận tốc đặt [vx, vy].
-        """
-
-        ds = (
-            list(data)
-            if isinstance(data, (tuple, list))
-            else [data]
-        )
-
+    def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
+        """Record one sample after physics, using the immediately preceding output."""
+        ds = list(data) if isinstance(data, (tuple, list)) else [data]
         if len(ds) != self.controller.n:
-            raise ValueError(
-                "Số lượng MjData khác num_envs của controller."
-            )
-
+            raise ValueError("MjData count differs from num_envs")
         i = self.env_index
         d = ds[i]
-
-        # ----------------------------------------------------
-        # 1. Reference velocity from user command
-        # ----------------------------------------------------
-
-        cmd = np.asarray(
-            self._to_numpy(velocity_cmd),
-            dtype=np.float64,
-        )
-
+        cmd = self._float_array(velocity_cmd)
         if cmd.shape == (2,):
             cmd_i = cmd
-
         elif cmd.shape == (self.controller.n, 2):
             cmd_i = cmd[i]
-
         else:
-            raise ValueError(
-                "velocity_cmd phải có kích thước (2,) hoặc (B,2)."
-            )
-
-        # ----------------------------------------------------
-        # 2. Ground Truth after physics step
-        # ----------------------------------------------------
+            raise ValueError("velocity_cmd must have shape (2,) or (B,2)")
 
         gt = self.controller.estimator.update(ds)
-
         if not bool(gt.valid[i].item()):
-            raise FloatingPointError(
-                "Ground Truth không hữu hạn khi ghi đồ thị."
-            )
+            raise FloatingPointError("Non-finite Ground Truth")
 
-        # ----------------------------------------------------
-        # 3. Express actual CoM in planning coordinates
-        # ----------------------------------------------------
-
-        # Sử dụng vị trí chân tham chiếu tại t[k+1].
-        # Không sử dụng planner.feet_start tại đầu bước.
-        #
-        # Điều này giúp đồng bộ vị trí bàn chân với trạng
-        # thái tiếp xúc tại thời điểm chuyển SSP -> DSP.
-
+        # Same reference-foot anchoring as run_common.py, at t[k+1].
+        # Use planned support, not measured collision/contact flags.
         feet_plan = output.feet_des[i]
-
-        support = output.contact[i].to(
-            dtype=feet_plan.dtype
-        )
-
-        weight_sum = float(support.sum().item())
-
-        if weight_sum < 1:
-            raise ValueError(
-                "Không có chân hỗ trợ theo Contact Scheduler."
-            )
-
-        # CoM thực tế quy chiếu theo vị trí chân hỗ trợ
-        # trong hệ tọa độ lập kế hoạch {P}.
+        support = output.contact[i].to(dtype=feet_plan.dtype)
+        if float(support.sum().item()) < 1:
+            raise ValueError("No planned supporting foot")
         actual_in_plan = (
-            (
-                (
-                    feet_plan
-                    + gt.com_relative_to_feet[i]
-                )
-                * support[:, None]
-            ).sum(dim=0)
+            ((feet_plan + gt.com_relative_to_feet[i]) * support[:, None]).sum(dim=0)
             / support.sum()
         )
+        com_plan = self._float_array(output.com_des[i])
+        com_actual = self._float_array(actual_in_plan)
+        vel_actual = self._float_array(gt.com_vel[i, :2])
+        vel_plan = self._float_array(self.controller.com_state[i, :, 1])
+        dcm_plan = com_plan[:2] + vel_plan / self.omega
+        dcm_actual = com_actual[:2] + vel_actual / self.omega
 
-        # ----------------------------------------------------
-        # 4. CoM position
-        # ----------------------------------------------------
-
-        com_plan = np.asarray(
-            self._to_numpy(output.com_des[i]),
-            dtype=np.float64,
-        )
-
-        com_actual = np.asarray(
-            self._to_numpy(actual_in_plan),
-            dtype=np.float64,
-        )
-
-        # ----------------------------------------------------
-        # 5. CoM velocity
-        # ----------------------------------------------------
-
-        vel_actual = np.asarray(
-            self._to_numpy(gt.com_vel[i, :2]),
-            dtype=np.float64,
-        )
-
-        # MPC đã cập nhật com_state đến t[k+1].
-        vel_plan = np.asarray(
-            self._to_numpy(
-                self.controller.com_state[i, :, 1]
-            ),
-            dtype=np.float64,
-        )
-
-        # ----------------------------------------------------
-        # 6. DCM calculation
-        # ----------------------------------------------------
-
-        # DCM = CoM_xy + CoM_velocity_xy / omega
-        #
-        # Không sử dụng output.dcm_error vì đại lượng
-        # này được tính tại t[k], trước khi physics chạy.
-
-        dcm_plan = (
-            com_plan[:2]
-            + vel_plan / self.omega
-        )
-
-        dcm_actual = (
-            com_actual[:2]
-            + vel_actual / self.omega
-        )
-
-        # ----------------------------------------------------
-        # 7. Joint position
-        # ----------------------------------------------------
-
-        # Nghiệm IK trước khi bù tải.
-        q_ik = np.asarray(
-            self._to_numpy(output.q_ik[i]),
-            dtype=np.float64,
-        )
-
-        # Góc khớp thực tế sau mj_step().
-        q_actual = np.asarray(
-            d.qpos[self.qpos_addresses],
-            dtype=np.float64,
-        ).copy()
-
-        # ----------------------------------------------------
-        # 8. Check finite values
-        # ----------------------------------------------------
-
-        arrays = (
-            cmd_i,
-            com_plan,
-            com_actual,
-            vel_actual,
-            vel_plan,
-            dcm_plan,
-            dcm_actual,
-            q_ik,
-            q_actual,
-        )
-
-        if not all(
-            np.isfinite(a).all() for a in arrays
-        ):
-            raise FloatingPointError(
-                "Giá trị không hữu hạn khi ghi dữ liệu."
-            )
-
-        # ----------------------------------------------------
-        # 9. Save sample
-        # ----------------------------------------------------
-
-        self._samples.append(
-            {
-                "time": float(d.time),
-
-                "com_plan": com_plan.copy(),
-                "com_actual": com_actual.copy(),
-
-                "velocity_ref": cmd_i.copy(),
-                "velocity_actual": vel_actual.copy(),
-
-                "joint_ref_ik": q_ik.copy(),
-                "joint_actual": q_actual.copy(),
-
-                "dcm_plan": dcm_plan.copy(),
-                "dcm_actual": dcm_actual.copy(),
-            }
-        )
-
-    # ========================================================
-    # Number of samples
-    # ========================================================
+        # q_cmd is the actual command delivered by the runner; q_ik is the
+        # uncompensated target. Theoretical delta_q may differ from q_cmd-q_ik
+        # because the controller applies joint limits or holds the last command.
+        sample = {
+            "time": float(d.time),
+            "com_plan": com_plan,
+            "com_actual": com_actual,
+            "velocity_ref": cmd_i.copy(),
+            "velocity_actual": vel_actual,
+            "joint_ref_ik": self._float_array(output.q_ik[i]),
+            "joint_actual": self._float_array(d.qpos[self.qpos_addresses]),
+            "dcm_plan": dcm_plan,
+            "dcm_actual": dcm_actual,
+            "velocity_plan": vel_plan,
+            "joint_cmd": self._float_array(output.q_cmd[i]),
+            "delta_q_load": self._float_array(output.delta_q_load[i]),
+            "tau_gravity": self._float_array(output.tau_gravity[i]),
+            "tau_contact": self._float_array(output.tau_contact[i]),
+            "tau_load": self._float_array(output.tau_load[i]),
+            "contact": self._to_numpy(output.contact[i]).astype(bool),
+            "zmp_plan": self._float_array(output.zmp[i]),
+            "valid": bool(output.valid[i].item()),
+            "compensation_mode": str(output.compensation_mode),
+        }
+        for key, value in sample.items():
+            if key != "compensation_mode" and not np.isfinite(value).all():
+                raise FloatingPointError(f"Non-finite plot data: {key}")
+        self._samples.append(sample)
 
     @property
     def n_samples(self) -> int:
-
         return len(self._samples)
 
-    # ========================================================
-    # Export data from RAM
-    # ========================================================
-
     def get_data(self) -> WalkPlotData:
-
+        """Return independent NumPy arrays; no file I/O."""
         if not self._samples:
-            raise RuntimeError(
-                "Chưa có dữ liệu. Hãy gọi record() sau mj_step()."
-            )
-
-        s = self._samples
-
-        return WalkPlotData(
-
-            time=np.asarray(
-                [x["time"] for x in s],
-                dtype=np.float64,
-            ),
-
-            com_plan=np.stack(
-                [x["com_plan"] for x in s]
-            ),
-
-            com_actual=np.stack(
-                [x["com_actual"] for x in s]
-            ),
-
-            velocity_ref=np.stack(
-                [x["velocity_ref"] for x in s]
-            ),
-
-            velocity_actual=np.stack(
-                [x["velocity_actual"] for x in s]
-            ),
-
-            joint_ref_ik=np.stack(
-                [x["joint_ref_ik"] for x in s]
-            ),
-
-            joint_actual=np.stack(
-                [x["joint_actual"] for x in s]
-            ),
-
-            dcm_plan=np.stack(
-                [x["dcm_plan"] for x in s]
-            ),
-
-            dcm_actual=np.stack(
-                [x["dcm_actual"] for x in s]
-            ),
-        )
-
-    # ========================================================
-    # Plot two signals
-    # ========================================================
+            raise RuntimeError("No data; call record() after mj_step().")
+        return WalkPlotData(**{
+            key: np.stack([sample[key] for sample in self._samples])
+            for key in WalkPlotData.__dataclass_fields__
+        })
 
     @staticmethod
-    def _plot_pair(
-        ax,
-        t,
-        ref,
-        actual,
-        title,
-        unit,
-        ref_label,
-        actual_label,
-    ):
-
-        ax.plot(
-            t,
-            ref,
-            linewidth=1.8,
-            label=ref_label,
-        )
-
-        ax.plot(
-            t,
-            actual,
-            linewidth=1.3,
-            label=actual_label,
-            alpha=0.88,
-        )
-
-        ax.set_title(title)
-        ax.set_xlabel("Thời gian (s)")
-        ax.set_ylabel(unit)
-
+    def _style_axis(ax, title, unit):
+        ax.set(title=title, xlabel="Thời gian (s)", ylabel=unit)
         ax.grid(True, alpha=0.3)
+        ax.legend(fontsize=8, loc="upper right")
 
-        # Cố định legend, tránh tính toán lại vị trí tối ưu
-        # mỗi khi figure được render.
-        ax.legend(
-            fontsize=8,
-            loc="upper right",
-        )
-
-    # ========================================================
-    # Create figures
-    # ========================================================
+    @classmethod
+    def _plot_pair(cls, ax, t, ref, actual, title, unit, ref_label, actual_label):
+        ax.plot(t, ref, linewidth=1.8, label=ref_label)
+        ax.plot(t, actual, linewidth=1.3, label=actual_label, alpha=0.88)
+        cls._style_axis(ax, title, unit)
 
     def make_figures(self):
-
         import matplotlib.pyplot as plt
 
         a = self.get_data()
         t = a.time
+        # Do not leave duplicate figures when show() is called again.
+        for fig in self.figures:
+            plt.close(fig)
 
-        # ====================================================
-        # FIGURE 1: CoM position and velocity
-        # ====================================================
-
-        fig1, axes1 = plt.subplots(
-            3,
-            2,
-            figsize=(13.5, 10),
-            sharex=True,
-        )
-
-        fig1.suptitle(
-            f"{self.case_name} | CoM và vận tốc | "
-            f"h_LIPM = {self.lipm_height:.4f} m",
-            fontweight="bold",
-        )
-
-        # CoM X
-        self._plot_pair(
-            axes1[0, 0],
-            t,
-            a.com_plan[:, 0],
-            a.com_actual[:, 0],
-            "x_CoM: kế hoạch / thực tế",
-            "x (m)",
-            "x_CoM_plan",
-            "x_CoM_actual",
-        )
-
-        # CoM Y
-        self._plot_pair(
-            axes1[0, 1],
-            t,
-            a.com_plan[:, 1],
-            a.com_actual[:, 1],
-            "y_CoM: kế hoạch / thực tế",
-            "y (m)",
-            "y_CoM_plan",
-            "y_CoM_actual",
-        )
-
-        # CoM Z
-        self._plot_pair(
-            axes1[1, 0],
-            t,
-            a.com_plan[:, 2],
-            a.com_actual[:, 2],
-            "z_CoM: cao độ đặt / thực tế",
-            "z (m)",
-            "z_CoM_plan",
-            "z_CoM_actual",
-        )
-
-        # Velocity X
-        self._plot_pair(
-            axes1[1, 1],
-            t,
-            a.velocity_ref[:, 0],
-            a.velocity_actual[:, 0],
-            "Velocity X: lệnh / CoM thực tế",
-            "vx (m/s)",
-            "velocity_x_ref",
-            "velocity_x_actual",
-        )
-
-        # Velocity Y
-        self._plot_pair(
-            axes1[2, 0],
-            t,
-            a.velocity_ref[:, 1],
-            a.velocity_actual[:, 1],
-            "Velocity Y: lệnh / CoM thực tế",
-            "vy (m/s)",
-            "velocity_y_ref",
-            "velocity_y_actual",
-        )
-
+        # Figure 1: original CoM and velocity plots. Command and MPC velocity
+        # are distinct; retain the former and add the latter as a dashed line.
+        fig1, axes1 = plt.subplots(3, 2, figsize=(13.5, 10), sharex=True,
+                                  constrained_layout=False)
+        fig1.suptitle(f"{self.case_name} | CoM và vận tốc | h_LIPM = {self.lipm_height:.4f} m",
+                      fontweight="bold")
+        for j, (ax, name) in enumerate(zip(
+                [axes1[0, 0], axes1[0, 1], axes1[1, 0]], "xyz")):
+            self._plot_pair(ax, t, a.com_plan[:, j], a.com_actual[:, j],
+                            f"{name}_CoM: kế hoạch / thực tế", f"{name} (m)",
+                            f"{name}_CoM_plan", f"{name}_CoM_actual")
+        for j, (ax, name) in enumerate(zip([axes1[1, 1], axes1[2, 0]], "xy")):
+            ax.plot(t, a.velocity_ref[:, j], linewidth=1.8, label=f"v{name}_ref (lệnh)")
+            ax.plot(t, a.velocity_actual[:, j], linewidth=1.3, label=f"v{name}_actual")
+            ax.plot(t, a.velocity_plan[:, j], "--", linewidth=1.2, label=f"v{name}_MPC")
+            self._style_axis(ax, f"Velocity {name.upper()}", f"v{name} (m/s)")
         axes1[2, 1].axis("off")
+        fig1.tight_layout(rect=(0, 0, 1, 0.95))
 
-        fig1.tight_layout(
-            rect=(0, 0, 1, 0.95)
-        )
-
-        # ====================================================
-        # FIGURE 2: Joint positions
-        # ====================================================
-
-        fig2, axes2 = plt.subplots(
-            5,
-            2,
-            figsize=(14, 13.5),
-            sharex=True,
-        )
-
-        fig2.suptitle(
-            f"{self.case_name} | "
-            "Góc khớp: IK reference / MuJoCo actual\n"
-            "Load ON: q_cmd = q_IK + delta_q_load",
-            fontweight="bold",
-        )
-
-        q_ik_deg = np.rad2deg(
-            a.joint_ref_ik
-        )
-
-        q_actual_deg = np.rad2deg(
-            a.joint_actual
-        )
-
+        # Figure 2: joint tracking against both the IK target and actual command.
+        fig2, axes2 = plt.subplots(5, 2, figsize=(14, 13.5), sharex=True,
+                                  constrained_layout=False)
+        fig2.suptitle(f"{self.case_name} | Góc khớp: IK / lệnh gửi / thực tế",
+                      fontweight="bold")
+        q_ik = np.rad2deg(a.joint_ref_ik)
+        q_cmd = np.rad2deg(a.joint_cmd)
+        q_actual = np.rad2deg(a.joint_actual)
+        same_target = np.array_equal(a.joint_ref_ik, a.joint_cmd)
         for j, name in enumerate(JOINT_NAMES):
-
             ax = axes2.flat[j]
+            ax.plot(t, q_ik[:, j], linewidth=1.8,
+                    label="q_IK = q_cmd" if same_target else "q_IK")
+            ax.plot(t, q_actual[:, j], linewidth=1.3, label="q_actual")
+            if not same_target:
+                ax.plot(t, q_cmd[:, j], "--", linewidth=1.2, label="q_cmd")
+            self._style_axis(ax, name, "Góc (deg)")
+        fig2.tight_layout(rect=(0, 0, 1, 0.95))
 
-            self._plot_pair(
-                ax,
-                t,
-                q_ik_deg[:, j],
-                q_actual_deg[:, j],
-                name,
-                "Góc (deg)",
-                "joint_ref_IK",
-                "joint_actual",
-            )
+        # Figure 3: no extra filtering or sample offset.
+        fig3, axes3 = plt.subplots(1, 2, figsize=(13, 4.5), sharex=True,
+                                  constrained_layout=False)
+        fig3.suptitle(f"{self.case_name} | DCM | omega = {self.omega:.4f} s^-1",
+                      fontweight="bold")
+        for j, name in enumerate("xy"):
+            self._plot_pair(axes3[j], t, a.dcm_plan[:, j], a.dcm_actual[:, j],
+                            f"DCM {name.upper()}: kế hoạch / thực tế",
+                            f"DCM {name.upper()} (m)", f"DCM_{name}_plan", f"DCM_{name}_actual")
+        fig3.tight_layout(rect=(0, 0, 1, 0.92))
 
-        fig2.tight_layout(
-            rect=(0, 0, 1, 0.94)
-        )
+        # Figure 4: only the terms selected by the compensation mode, before
+        # alpha scaling and clipping. No line is a measured actuator torque.
+        fig4, axes4 = plt.subplots(5, 2, figsize=(14, 13.5), sharex=True,
+                                  constrained_layout=False)
+        fig4.suptitle(f"{self.case_name} | Mô-men bù tải (chưa nhân alpha)\n"
+                      "tau_load = tau_gravity - tau_contact; thành phần không dùng = 0",
+                      fontweight="bold")
+        for j, name in enumerate(JOINT_NAMES):
+            ax = axes4.flat[j]
+            ax.plot(t, a.tau_gravity[:, j], linewidth=1.5, label="tau_gravity")
+            ax.plot(t, -a.tau_contact[:, j], linewidth=1.3, label="-tau_contact")
+            ax.plot(t, a.tau_load[:, j], "--", linewidth=1.6, label="tau_load")
+            self._style_axis(ax, name, "Mô-men (N·m)")
+        fig4.tight_layout(rect=(0, 0, 1, 0.94))
 
-        # ====================================================
-        # FIGURE 3: DCM
-        # ====================================================
-
-        fig3, axes3 = plt.subplots(
-            1,
-            2,
-            figsize=(13, 4.5),
-            sharex=True,
-        )
-
-        fig3.suptitle(
-            f"{self.case_name} | DCM: kế hoạch / thực tế | "
-            f"omega = {self.omega:.4f} s^-1",
-            fontweight="bold",
-        )
-
-        # DCM X
-        self._plot_pair(
-            axes3[0],
-            t,
-            a.dcm_plan[:, 0],
-            a.dcm_actual[:, 0],
-            "DCM X: kế hoạch / thực tế",
-            "DCM X (m)",
-            "DCM_x_plan",
-            "DCM_x_actual",
-        )
-
-        # DCM Y
-        self._plot_pair(
-            axes3[1],
-            t,
-            a.dcm_plan[:, 1],
-            a.dcm_actual[:, 1],
-            "DCM Y: kế hoạch / thực tế",
-            "DCM Y (m)",
-            "DCM_y_plan",
-            "DCM_y_actual",
-        )
-
-        fig3.tight_layout(
-            rect=(0, 0, 1, 0.92)
-        )
-
-        # ====================================================
-        # Return all figures
-        # ====================================================
-
-        self.figures = [
-            fig1,
-            fig2,
-            fig3,
-        ]
-
+        self.figures = [fig1, fig2, fig3, fig4]
         return self.figures
 
-    # ========================================================
-    # Show figures
-    # ========================================================
-
     def show(self, block: bool = True):
-
         import matplotlib.pyplot as plt
-
         self.make_figures()
-
+        # run_common invokes this after the viewer context has exited.
+        # Matplotlib owns its event loop; no plt.pause or viewer.sync here.
         plt.show(block=block)
-
-        if not block:
-
-            # Khởi động event loop cho Matplotlib.
-            plt.pause(0.1)
-
         return self.figures
