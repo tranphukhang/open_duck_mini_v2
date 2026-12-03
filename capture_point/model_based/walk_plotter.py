@@ -418,6 +418,39 @@ class WalkPlotter:
         margin = cls._signed_support_margin(zmp, polygon)
         return active, padded, count, zmp, margin
 
+    def _support_from_wrench(self, data, foot_forces, foot_moments, foot_sites):
+        """World-XY support diagnostics from an already measured wrench."""
+        foot_rot_world = np.asarray(
+            data.site_xmat[list(self.controller.estimator.foot_site_ids)],
+            dtype=float).reshape(2, 3, 3)
+        if not np.isfinite(foot_rot_world).all():
+            raise FloatingPointError("Non-finite foot orientation")
+        return self._support_diagnostics(
+            foot_forces, foot_moments, foot_sites, foot_rot_world,
+            float(data.geom_xpos[self.floor_geom_id, 2]))
+
+    def measure_support_world(self, data):
+        """Read support and ZMP without recording a full plot sample.
+
+        For --no-plot with the viewer enabled. No mj_forward or physics update.
+        Returns (active, unpadded polygon XY, ZMP XY), in World coordinates.
+        """
+        _, _, _, forces, moments, sites = self._measure_contact_world(
+            data, moment_diagnostics=True)
+        active, polygon, count, zmp, _ = self._support_from_wrench(
+            data, forces, moments, sites)
+        return active.copy(), polygon[:count].copy(), zmp.copy()
+
+    def latest_support_world(self):
+        """Reuse the most recent recorded sample, with no extra contact loop."""
+        if not self._samples:
+            raise RuntimeError("No support sample; call record() first")
+        sample = self._samples[-1]
+        count = int(sample["support_vertex_count"])
+        return (sample["support_contact_actual"].copy(),
+                sample["support_polygon_xy"][:count].copy(),
+                sample["zmp_support_world"].copy())
+
     @staticmethod
     def _wrench_residual_components(axes, anchors, sites, joint_to_foot,
                                     delta_force, delta_moment):
@@ -479,15 +512,8 @@ class WalkPlotter:
         zmp_actual = zmp_world + anchor_xy
         # Read site rotation at the SAME solver evaluation as the wrench.
         # No mj_forward or extra contact-force loop; no controller changes.
-        foot_rot_world = np.asarray(
-            d.site_xmat[list(self.controller.estimator.foot_site_ids)],
-            dtype=float).reshape(2, 3, 3)
-        if not np.isfinite(foot_rot_world).all():
-            raise FloatingPointError("Non-finite foot orientation")
         support_active, support_polygon, support_count, support_zmp, support_margin = (
-            self._support_diagnostics(
-                foot_forces, foot_moments_own, foot_sites_world, foot_rot_world,
-                float(d.geom_xpos[self.floor_geom_id, 2])))
+            self._support_from_wrench(d, foot_forces, foot_moments_own, foot_sites_world))
 
         # Same horizontal support-anchor translation as the ZMP comparison.
         # The current planning frame has world-parallel axes and no z shift.

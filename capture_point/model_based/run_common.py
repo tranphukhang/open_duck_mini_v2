@@ -1,6 +1,6 @@
 """Shared MuJoCo simulation runner for the three compensation experiments.
 
-Put this file and the three run_*.py entry points in capture_point/.
+Put this file and the three run_*.py entry points in capture_point/model_based/.
 Matplotlib is opened only after the MuJoCo viewer has closed.
 """
 from __future__ import annotations
@@ -18,6 +18,7 @@ import numpy as np
 from .load_compensation import CompensationMode, COMPENSATION_MODES
 from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
 from .walk_plotter import WalkPlotter
+from .walk_visualizer import WalkVisualizer
 
 HERE = Path(__file__).resolve().parent
 CASE_NAMES = {
@@ -31,14 +32,13 @@ CASE_NAMES = {
 # Sample yaw once at pulse onset; hold the resulting world force fixed.
 PUSH_FORCE = 2.0          # N
 PUSH_DURATION = 0.12      # seconds of simulation time
-PUSH_ARROW_LENGTH = 0.12 # m, visualization only
 
 
 class KeyboardPush:
     """One non-overlapping force pulse per accepted key event.
 
     The viewer callback runs on another thread; it only requests a push.
-    All physics and scene modifications stay on the simulation thread.
+    All force application stays on the simulation thread.
     """
 
     def __init__(self, model, base_id, physics_dt):
@@ -131,25 +131,12 @@ class KeyboardPush:
                 self.force.fill(0.0)
                 self.active_key = None
 
-    def draw(self, viewer, data):
-        """Draw only while the pulse is active. Caller holds viewer.lock()."""
-        scene = viewer.user_scn
-        if scene is None:
-            return
-        # This runner owns user_scn and adds no other custom geometry.
-        scene.ngeom = 0
-        if self.remaining <= 0 or scene.maxgeom < 1:
-            return
-        start = np.asarray(data.subtree_com[self.base_id], dtype=np.float64).copy()
-        end = start + PUSH_ARROW_LENGTH * self.force / PUSH_FORCE
-        rgba = np.array([1., .15, .12, 1.] if self.active_key == "W"
-                        else [.12, .45, 1., 1.], dtype=np.float32)
-        arrow = scene.geoms[0]
-        mujoco.mjv_initGeom(arrow, mujoco.mjtGeom.mjGEOM_ARROW,
-                            np.zeros(3), np.zeros(3), np.eye(3).ravel(), rgba)
-        mujoco.mjv_connector(arrow, mujoco.mjtGeom.mjGEOM_ARROW,
-                            0.008, start, end)
-        scene.ngeom = 1
+    def active_force(self):
+        """Return a snapshot of the currently active force, or (None, None)."""
+        with self.lock:
+            if self.remaining <= 0:
+                return None, None
+            return self.force.copy(), self.active_key
 
     def stop(self):
         """Disable requests and cancel a partial pulse when the run ends."""
@@ -265,6 +252,10 @@ def parse_args(mode: CompensationMode, argv: list[str] | None = None):
     parser.add_argument("--exit-on-finish", action="store_true", help="Dong viewer ngay khi mo phong xong, sau do ve plot")
     parser.add_argument("--no-gui", action="store_true", help="Khong mo MuJoCo Viewer")
     parser.add_argument("--no-plot", action="store_true", help="Khong ghi va hien thi do thi")
+    parser.add_argument("--no-zmp-visual", action="store_true",
+                        help="Tat ZMP va support polygon trong viewer")
+    parser.add_argument("--opaque-robot", action="store_true",
+                        help="Giu robot khong trong suot khi bat ZMP overlay")
     args = parser.parse_args(argv)
     if not all(math.isfinite(x) for x in (args.duration, args.vx, args.vy, args.speed)):
         parser.error("Tat ca gia tri tham so phai huu han")
@@ -293,6 +284,13 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     controller = WalkController(model, num_envs=1, config=config, device="cpu")
     controller.reset(data)
     plotter = None if args.no_plot else WalkPlotter(controller, case_name=case_name)
+    walk_visualizer = None if args.no_gui else WalkVisualizer(zmp_enabled=not args.no_zmp_visual)
+    zmp_visual_enabled = walk_visualizer is not None and walk_visualizer.zmp_enabled
+    # No duplicate wrench measurement if full plotting is enabled. With
+    # --no-plot, use only the support measurement (no full sample logging).
+    support_reader = plotter
+    if zmp_visual_enabled and support_reader is None:
+        support_reader = WalkPlotter(controller, case_name=case_name)
 
     act_ids = np.asarray([model.actuator(name).id for name in JOINT_NAMES], dtype=int)
     if len(act_ids) != 10 or len(np.unique(act_ids)) != 10 or np.any(act_ids < 0):
@@ -337,6 +335,8 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
     with viewer_ctx as viewer:
         if viewer is not None:
             with viewer.lock():
+                if zmp_visual_enabled and not args.opaque_robot:
+                    viewer.opt.flags[mujoco.mjtVisFlag.mjVIS_TRANSPARENT] = 1
                 viewer.cam.azimuth = 145.0
                 viewer.cam.elevation = -20.0
                 viewer.cam.distance = 1.0
@@ -372,6 +372,13 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
             # The plotter only records in RAM here; no Matplotlib GUI is opened.
             if plotter is not None:
                 plotter.record(out, data, cmd)
+            if zmp_visual_enabled:
+                if plotter is not None:
+                    active, polygon, zmp = plotter.latest_support_world()
+                else:
+                    active, polygon, zmp = support_reader.measure_support_world(data)
+                walk_visualizer.update_zmp(float(data.time)-initial_time, active, polygon, zmp,
+                                      float(data.geom_xpos[support_reader.floor_geom_id, 2]))
 
             # Same support-foot anchoring as current WalkPlotter, even with --no-plot.
             # The older runners compared raw world CoM against reanchored plan CoM.
@@ -396,10 +403,12 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
             num_run += 1
 
             if viewer is not None and viewer.is_running():
+                force, key = push.active_force()
+                walk_visualizer.update_external_force(com_world, force, key, nominal_force=PUSH_FORCE)
                 with viewer.lock():
                     if args.follow_camera:
                         viewer.cam.lookat[:2] = data.xpos[base_id, :2]
-                    push.draw(viewer, data)
+                    walk_visualizer.draw(viewer)
                 viewer.sync()
                 sleep_s = config.dt / args.speed - (time.perf_counter() - wall_start)
                 if sleep_s > 0:
@@ -414,9 +423,10 @@ def run(mode: CompensationMode, argv: list[str] | None = None) -> None:
 
         if push is not None:
             push.stop()
+            walk_visualizer.update_external_force()
             if viewer is not None and viewer.is_running():
                 with viewer.lock():
-                    push.draw(viewer, data)
+                    walk_visualizer.draw(viewer)
                 viewer.sync()
             print(f"Keyboard pushes started: {len(push.events)}")
 
