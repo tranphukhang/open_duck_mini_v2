@@ -49,6 +49,10 @@ from .rewards import (
     residual_l2,
 )
 
+from .terminations import (
+    invalid_model_based,
+)
+
 
 # ============================================================
 # 1. SIMULATION PARAMETERS
@@ -87,14 +91,14 @@ WZ_RANGE = (0.0, 0.0)
 TRACKING_VEL_STD = 0.1
 
 REWARD_WEIGHTS = {
-    "tracking_lin_vel":  2.0,
-    "flat_orientation": -1.0,
-    "ang_vel_xy":       -0.05,
-    "residual_l2":       -0.01,
-    "action_rate_l2":    -0.01,
-    "joint_vel_l2":      -0.0001,
-    "joint_pos_limits":  -1.0,
-    "termination":      -10.0,
+    "tracking_lin_vel":   2.0,
+    "flat_orientation":  -1.0,
+    "ang_vel_xy":         -0.05,
+    "residual_l2":        -0.01,
+    "action_rate_l2":     -0.01,
+    "joint_vel_l2":       -0.0001,
+    "joint_pos_limits":   -1.0,
+    "termination":       -10.0,
 }
 
 
@@ -405,6 +409,10 @@ def get_termination_cfg() -> dict[str, TerminationTermCfg]:
 
     return {
 
+        # ----------------------------------------------------
+        # 12.1. BODY ORIENTATION
+        # ----------------------------------------------------
+
         "bad_orientation": TerminationTermCfg(
             func=mdp.bad_orientation,
             params={
@@ -412,7 +420,30 @@ def get_termination_cfg() -> dict[str, TerminationTermCfg]:
                     MAX_BODY_TILT_DEG
                 ),
             },
+            time_out=False,
         ),
+
+        # ----------------------------------------------------
+        # 12.2. INVALID PHYSICS STATE
+        # ----------------------------------------------------
+
+        "nan_detection": TerminationTermCfg(
+            func=mdp.nan_detection,
+            time_out=False,
+        ),
+
+        # ----------------------------------------------------
+        # 12.3. INVALID MODEL-BASED OUTPUT
+        # ----------------------------------------------------
+
+        "invalid_model_based": TerminationTermCfg(
+            func=invalid_model_based,
+            time_out=False,
+        ),
+
+        # ----------------------------------------------------
+        # 12.4. EPISODE TIMEOUT
+        # ----------------------------------------------------
 
         "time_out": TerminationTermCfg(
             func=mdp.time_out,
