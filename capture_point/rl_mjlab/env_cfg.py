@@ -3,10 +3,6 @@ from mjlab.envs import (
     mdp,
 )
 
-from mjlab.tasks.velocity.mdp import (
-    UniformVelocityCommandCfg,
-)
-
 from mjlab.managers.observation_manager import (
     ObservationGroupCfg,
     ObservationTermCfg,
@@ -32,6 +28,8 @@ from .robot_cfg import (
 )
 
 from .actions import ResidualActionCfg
+
+from .commands import SmoothVelocityCommandCfg
 
 from .observations import (
     model_based_joint_position,
@@ -138,9 +136,9 @@ def get_scene_cfg(
 # 6. VELOCITY COMMAND CONFIGURATION
 # ============================================================
 
-def get_command_cfg() -> UniformVelocityCommandCfg:
+def get_command_cfg() -> SmoothVelocityCommandCfg:
 
-    return UniformVelocityCommandCfg(
+    return SmoothVelocityCommandCfg(
         entity_name=ROBOT_NAME,
 
         resampling_time_range=(
@@ -159,7 +157,7 @@ def get_command_cfg() -> UniformVelocityCommandCfg:
 
         debug_vis=False,
 
-        ranges=UniformVelocityCommandCfg.Ranges(
+        ranges=SmoothVelocityCommandCfg.Ranges(
             lin_vel_x=VX_RANGE,
             lin_vel_y=VY_RANGE,
             ang_vel_z=WZ_RANGE,
