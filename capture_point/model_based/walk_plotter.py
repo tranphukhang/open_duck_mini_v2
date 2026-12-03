@@ -19,8 +19,9 @@ Wrench residuals: actual minus predicted at the same IK foot sites, mapped
 by the nominal IK joint axes and anchors to additional compensation torque
 (-J_a.T delta_w) and equivalent angle (alpha/Kp). Diagnostics only, not a
 command or a complete inverse-dynamics residual.
-Support diagnostics (Figure 6, lower panels): same measured rectangular geometry and
-per-foot >5 N activation rule as rl/run.py; ZMP sums only those active feet.
+Support diagnostics (Figure 6, lower panels): measured rectangular geometry
+from rl/run.py with an adjustable outer-edge padding, and the same per-foot
+>5 N activation rule; ZMP sums only those active feet.
 Both polygon and ZMP are in World XY, independent of the upper panels' full
 wrench and support-anchor translation. Signed distance follows rl/matlab/plot_zmp_support_margin.m.
 CP diagnostics are recorded at controller time t[k], not the post-physics time.
@@ -48,8 +49,14 @@ CASE_NAMES = {
 # Visualization geometry from rl/run.py (not the narrower CWC patch).
 SUPPORT_TOE_X = 0.06433
 SUPPORT_HEEL_X = -0.04000
-SUPPORT_LATERAL_WIDTH = 0.01550
-SUPPORT_LATERAL_CENTER = (0.00774, -0.00774)
+# Extend only the outer edge of each foot (left +Y, right -Y).
+# Visualization / stability diagnostics only; no effect on contact physics.
+SUPPORT_OUTER_PADDING = 0.003  # m
+SUPPORT_LATERAL_WIDTH = 0.01550 + SUPPORT_OUTER_PADDING
+SUPPORT_LATERAL_CENTER = (
+    0.00774 + SUPPORT_OUTER_PADDING / 2,
+    -0.00774 - SUPPORT_OUTER_PADDING / 2,
+)
 SUPPORT_NORMAL_FORCE_THRESHOLD_N = 5.0
 SUPPORT_OUTLINE_INTERVAL_S = 0.10
 
