@@ -1,3 +1,5 @@
+import math
+
 from mjlab.envs import (
     ManagerBasedRlEnvCfg,
     mdp,
@@ -10,6 +12,10 @@ from mjlab.managers.observation_manager import (
 
 from mjlab.managers.scene_entity_config import (
     SceneEntityCfg,
+)
+
+from mjlab.managers.reward_manager import (
+    RewardTermCfg,
 )
 
 from mjlab.managers.termination_manager import (
@@ -35,6 +41,12 @@ from .observations import (
     model_based_joint_position,
     velocity_command,
     gait_phase,
+)
+
+from .rewards import (
+    tracking_lin_vel,
+    ang_vel_xy,
+    residual_l2,
 )
 
 
@@ -69,7 +81,32 @@ WZ_RANGE = (0.0, 0.0)
 
 
 # ============================================================
-# 3. PHYSICS CONFIGURATION
+# 3. REWARD PARAMETERS
+# ============================================================
+
+TRACKING_VEL_STD = 0.1
+
+REWARD_WEIGHTS = {
+    "tracking_lin_vel":  2.0,
+    "flat_orientation": -1.0,
+    "ang_vel_xy":       -0.05,
+    "residual_l2":       -0.01,
+    "action_rate_l2":    -0.01,
+    "joint_vel_l2":      -0.0001,
+    "joint_pos_limits":  -1.0,
+    "termination":      -10.0,
+}
+
+
+# ============================================================
+# 4. TERMINATION PARAMETERS
+# ============================================================
+
+MAX_BODY_TILT_DEG = 60.0
+
+
+# ============================================================
+# 5. PHYSICS CONFIGURATION
 # ============================================================
 
 def get_sim_cfg() -> SimulationCfg:
@@ -88,7 +125,7 @@ def get_sim_cfg() -> SimulationCfg:
 
 
 # ============================================================
-# 4. TERRAIN CONFIGURATION
+# 6. TERRAIN CONFIGURATION
 # ============================================================
 
 def get_terrain_cfg() -> TerrainEntityCfg:
@@ -110,7 +147,7 @@ def get_terrain_cfg() -> TerrainEntityCfg:
 
 
 # ============================================================
-# 5. SCENE CONFIGURATION
+# 7. SCENE CONFIGURATION
 # ============================================================
 
 def get_scene_cfg(
@@ -133,7 +170,7 @@ def get_scene_cfg(
 
 
 # ============================================================
-# 6. VELOCITY COMMAND CONFIGURATION
+# 8. VELOCITY COMMAND CONFIGURATION
 # ============================================================
 
 def get_command_cfg() -> SmoothVelocityCommandCfg:
@@ -166,7 +203,7 @@ def get_command_cfg() -> SmoothVelocityCommandCfg:
 
 
 # ============================================================
-# 7. ACTION CONFIGURATION
+# 9. ACTION CONFIGURATION
 # ============================================================
 
 def get_action_cfg() -> ResidualActionCfg:
@@ -179,7 +216,7 @@ def get_action_cfg() -> ResidualActionCfg:
 
 
 # ============================================================
-# 8. OBSERVATION CONFIGURATION
+# 10. OBSERVATION CONFIGURATION
 # ============================================================
 
 def get_observation_terms() -> dict[str, ObservationTermCfg]:
@@ -187,7 +224,7 @@ def get_observation_terms() -> dict[str, ObservationTermCfg]:
     return {
 
         # ----------------------------------------------------
-        # 8.1. BODY STATE
+        # 10.1. BODY STATE
         # ----------------------------------------------------
 
         "projected_gravity": ObservationTermCfg(
@@ -202,7 +239,7 @@ def get_observation_terms() -> dict[str, ObservationTermCfg]:
         ),
 
         # ----------------------------------------------------
-        # 8.2. JOINT STATE
+        # 10.2. JOINT STATE
         # ----------------------------------------------------
 
         "joint_pos": ObservationTermCfg(
@@ -229,7 +266,7 @@ def get_observation_terms() -> dict[str, ObservationTermCfg]:
         ),
 
         # ----------------------------------------------------
-        # 8.3. MODEL-BASED REFERENCE
+        # 10.3. MODEL-BASED REFERENCE
         # ----------------------------------------------------
 
         "model_based_joint_pos": ObservationTermCfg(
@@ -241,7 +278,7 @@ def get_observation_terms() -> dict[str, ObservationTermCfg]:
         ),
 
         # ----------------------------------------------------
-        # 8.4. GAIT PHASE
+        # 10.4. GAIT PHASE
         # ----------------------------------------------------
 
         "gait_phase": ObservationTermCfg(
@@ -269,12 +306,114 @@ def get_observation_cfg() -> dict[str, ObservationGroupCfg]:
 
 
 # ============================================================
-# 9. TEMPORARY TERMINATION CONFIGURATION
+# 11. REWARD CONFIGURATION
+# ============================================================
+
+def get_reward_cfg() -> dict[str, RewardTermCfg]:
+
+    return {
+
+        # ----------------------------------------------------
+        # 11.1. VELOCITY TRACKING
+        # ----------------------------------------------------
+
+        "tracking_lin_vel": RewardTermCfg(
+            func=tracking_lin_vel,
+            weight=REWARD_WEIGHTS["tracking_lin_vel"],
+            params={
+                "std": TRACKING_VEL_STD,
+            },
+        ),
+
+        # ----------------------------------------------------
+        # 11.2. BODY BALANCE
+        # ----------------------------------------------------
+
+        "flat_orientation": RewardTermCfg(
+            func=mdp.flat_orientation_l2,
+            weight=REWARD_WEIGHTS["flat_orientation"],
+            params={
+                "asset_cfg": SceneEntityCfg(
+                    name=ROBOT_NAME,
+                ),
+            },
+        ),
+
+        "ang_vel_xy": RewardTermCfg(
+            func=ang_vel_xy,
+            weight=REWARD_WEIGHTS["ang_vel_xy"],
+        ),
+
+        # ----------------------------------------------------
+        # 11.3. RESIDUAL ACTION REGULARIZATION
+        # ----------------------------------------------------
+
+        "residual_l2": RewardTermCfg(
+            func=residual_l2,
+            weight=REWARD_WEIGHTS["residual_l2"],
+        ),
+
+        "action_rate_l2": RewardTermCfg(
+            func=mdp.action_rate_l2,
+            weight=REWARD_WEIGHTS["action_rate_l2"],
+        ),
+
+        # ----------------------------------------------------
+        # 11.4. JOINT REGULARIZATION
+        # ----------------------------------------------------
+
+        "joint_vel_l2": RewardTermCfg(
+            func=mdp.joint_vel_l2,
+            weight=REWARD_WEIGHTS["joint_vel_l2"],
+            params={
+                "asset_cfg": SceneEntityCfg(
+                    name=ROBOT_NAME,
+                    joint_names=JOINT_NAMES,
+                    preserve_order=True,
+                ),
+            },
+        ),
+
+        "joint_pos_limits": RewardTermCfg(
+            func=mdp.joint_pos_limits,
+            weight=REWARD_WEIGHTS["joint_pos_limits"],
+            params={
+                "asset_cfg": SceneEntityCfg(
+                    name=ROBOT_NAME,
+                    joint_names=JOINT_NAMES,
+                    preserve_order=True,
+                ),
+            },
+        ),
+
+        # ----------------------------------------------------
+        # 11.5. TERMINATION PENALTY
+        # ----------------------------------------------------
+
+        "termination": RewardTermCfg(
+            func=mdp.is_terminated,
+            weight=REWARD_WEIGHTS["termination"],
+        ),
+    }
+
+
+# ============================================================
+# 12. TERMINATION CONFIGURATION
 # ============================================================
 
 def get_termination_cfg() -> dict[str, TerminationTermCfg]:
 
     return {
+
+        "bad_orientation": TerminationTermCfg(
+            func=mdp.bad_orientation,
+            params={
+                "limit_angle": math.radians(
+                    MAX_BODY_TILT_DEG
+                ),
+            },
+        ),
+
         "time_out": TerminationTermCfg(
             func=mdp.time_out,
             time_out=True,
@@ -283,7 +422,7 @@ def get_termination_cfg() -> dict[str, TerminationTermCfg]:
 
 
 # ============================================================
-# 10. ENVIRONMENT CONFIGURATION
+# 13. ENVIRONMENT CONFIGURATION
 # ============================================================
 
 def get_env_cfg(
@@ -320,7 +459,11 @@ def get_env_cfg(
             else {"twist": get_command_cfg()}
         ),
 
-        rewards={},
+        rewards=(
+            {}
+            if manual_commands
+            else get_reward_cfg()
+        ),
 
         terminations=(
             {}
