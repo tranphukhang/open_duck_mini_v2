@@ -96,6 +96,7 @@ def run(args):
 
     env_cfg = get_env_cfg(
         num_envs=args.num_envs,
+        manual_commands=True,
     )
 
     ramp_duration = adaptive_ramp_duration(
