@@ -19,6 +19,10 @@ Wrench residuals: actual minus predicted at the same IK foot sites, mapped
 by the nominal IK joint axes and anchors to additional compensation torque
 (-J_a.T delta_w) and equivalent angle (alpha/Kp). Diagnostics only, not a
 command or a complete inverse-dynamics residual.
+Support diagnostics (Figure 6, lower panels): same measured rectangular geometry and
+per-foot >5 N activation rule as rl/run.py; ZMP sums only those active feet.
+Both polygon and ZMP are in World XY, independent of the upper panels' full
+wrench and support-anchor translation. Signed distance follows rl/matlab/plot_zmp_support_margin.m.
 CP diagnostics are recorded at controller time t[k], not the post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
@@ -39,6 +43,15 @@ CASE_NAMES = {
     "gravity_compensation": "Gravity Compensation",
     "gravity_wrench_compensation": "Gravity & Wrench Compensation",
 }
+
+
+# Visualization geometry from rl/run.py (not the narrower CWC patch).
+SUPPORT_TOE_X = 0.06433
+SUPPORT_HEEL_X = -0.04000
+SUPPORT_LATERAL_WIDTH = 0.01550
+SUPPORT_LATERAL_CENTER = (0.00774, -0.00774)
+SUPPORT_NORMAL_FORCE_THRESHOLD_N = 5.0
+SUPPORT_OUTLINE_INTERVAL_S = 0.10
 
 
 @dataclass
@@ -66,6 +79,11 @@ class WalkPlotData:
     zmp_actual: np.ndarray           # (T,2), contact ZMP in support-anchored {P}, m
     zmp_actual_world: np.ndarray     # (T,2), contact ZMP in {W}, m
     zmp_valid: np.ndarray            # (T,), sufficient measured normal force
+    support_contact_actual: np.ndarray # (T,2), measured Fz > 5 N per foot
+    support_polygon_xy: np.ndarray   # (T,8,2), World XY; unused rows NaN
+    support_vertex_count: np.ndarray # (T,), number of hull vertices
+    zmp_support_world: np.ndarray    # (T,2), ZMP of active feet only, World XY
+    zmp_support_margin: np.ndarray   # (T,), signed Euclidean boundary distance, m
     ground_normal_force: np.ndarray  # (T,), total measured foot-ground Fz, N
     contact_forces_pred: np.ndarray  # (T,2,3), predicted GRF in {P}, N; L,R
     contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}/{P}, N; L,R
@@ -307,6 +325,100 @@ class WalkPlotter:
         return zmp, fz, valid
 
     @staticmethod
+    def _convex_hull_xy(points):
+        """Monotonic chain, CCW exterior only (same as rl/run.py)."""
+        points = sorted(set(map(tuple, points)))
+        if len(points) < 3:
+            return np.asarray(points, dtype=float).reshape(-1, 2)
+
+        def cross(o, a, b):
+            return (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0])
+
+        lower, upper = [], []
+        for p in points:
+            while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+                lower.pop()
+            lower.append(p)
+        for p in reversed(points):
+            while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+                upper.pop()
+            upper.append(p)
+        return np.asarray(lower[:-1] + upper[:-1], dtype=float)
+
+    @staticmethod
+    def _signed_support_margin(point, polygon):
+        """Signed shortest Euclidean distance to finite boundary segments.
+
+        The polygon must be convex and CCW. NaN for missing/degenerate data.
+        """
+        p = np.asarray(point, dtype=float)
+        v = np.asarray(polygon, dtype=float)
+        if len(v) < 3 or not np.isfinite(p).all() or not np.isfinite(v).all():
+            return np.nan
+        e = np.roll(v, -1, axis=0) - v
+        l2 = np.sum(e * e, axis=1)
+        good = l2 > 1e-16
+        if np.count_nonzero(good) < 3:
+            return np.nan
+        # Translation-invariant polygon area, reject collinear vertices.
+        r = v - v[0]
+        rn = np.roll(r, -1, axis=0)
+        area2 = np.sum(r[:, 0]*rn[:, 1] - r[:, 1]*rn[:, 0])
+        if area2 <= 1e-16:
+            return np.nan
+        a, e, l2 = v[good], e[good], l2[good]
+        ap = p - a
+        u = np.clip(np.sum(ap * e, axis=1) / l2, 0., 1.)
+        d = float(np.min(np.linalg.norm(ap - u[:, None]*e, axis=1)))
+        if d <= 1e-10:
+            return 0.0
+        side = e[:, 0]*ap[:, 1] - e[:, 1]*ap[:, 0]
+        inside = np.all(side >= -1e-10*np.sqrt(l2))
+        return d if inside else -d
+
+    @classmethod
+    def _support_diagnostics(cls, foot_forces, foot_moments, foot_sites,
+                             foot_rotations, floor_z):
+        """Same per-foot activation, footprint and ZMP convention as RL.
+
+        All inputs refer to the last physics evaluation. The summed moment
+        is about (0,0,floor_z). Figure 6 upper panels remain independent of this filter.
+        SSP: one rectangle; DSP: convex hull of both rectangles.
+        """
+        active = foot_forces[:, 2] > SUPPORT_NORMAL_FORCE_THRESHOLD_N
+        vertices = []
+        for i in range(2):
+            if not active[i]:
+                continue
+            ex = np.asarray(foot_rotations[i, :2, 0], dtype=float).copy()
+            norm = np.linalg.norm(ex)
+            ex = ex / norm if norm > 1e-6 else np.array([1., 0.])
+            ey = np.array([-ex[1], ex[0]])
+            # CCW corners; the site's local +X is the toe direction.
+            for x, y in ((SUPPORT_HEEL_X, -1), (SUPPORT_TOE_X, -1),
+                         (SUPPORT_TOE_X, 1), (SUPPORT_HEEL_X, 1)):
+                vertices.append(foot_sites[i, :2] + x*ex +
+                                (SUPPORT_LATERAL_CENTER[i] +
+                                 y*SUPPORT_LATERAL_WIDTH/2)*ey)
+        if active.sum() == 2:
+            polygon = cls._convex_hull_xy(vertices)
+        else:
+            polygon = np.asarray(vertices, dtype=float).reshape(-1, 2)
+        count = len(polygon)
+        padded = np.full((8, 2), np.nan)
+        padded[:count] = polygon
+        zmp = np.full(2, np.nan)
+        if active.any():
+            origin = np.array([0., 0., floor_z])
+            force = foot_forces[active].sum(axis=0)
+            moment = (foot_moments[active] + np.cross(
+                foot_sites[active] - origin, foot_forces[active])).sum(axis=0)
+            if force[2] > SUPPORT_NORMAL_FORCE_THRESHOLD_N:
+                zmp = np.array([-moment[1], moment[0]]) / force[2]
+        margin = cls._signed_support_margin(zmp, polygon)
+        return active, padded, count, zmp, margin
+
+    @staticmethod
     def _wrench_residual_components(axes, anchors, sites, joint_to_foot,
                                     delta_force, delta_moment):
         """Negative external generalized torque from the wrench error.
@@ -365,6 +477,17 @@ class WalkPlotter:
              d, friction_diagnostics=True, moment_diagnostics=True)
         anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
         zmp_actual = zmp_world + anchor_xy
+        # Read site rotation at the SAME solver evaluation as the wrench.
+        # No mj_forward or extra contact-force loop; no controller changes.
+        foot_rot_world = np.asarray(
+            d.site_xmat[list(self.controller.estimator.foot_site_ids)],
+            dtype=float).reshape(2, 3, 3)
+        if not np.isfinite(foot_rot_world).all():
+            raise FloatingPointError("Non-finite foot orientation")
+        support_active, support_polygon, support_count, support_zmp, support_margin = (
+            self._support_diagnostics(
+                foot_forces, foot_moments_own, foot_sites_world, foot_rot_world,
+                float(d.geom_xpos[self.floor_geom_id, 2])))
 
         # Same horizontal support-anchor translation as the ZMP comparison.
         # The current planning frame has world-parallel axes and no z shift.
@@ -422,6 +545,11 @@ class WalkPlotter:
             "zmp_actual": zmp_actual,
             "zmp_actual_world": zmp_world,
             "zmp_valid": zmp_valid,
+            "support_contact_actual": support_active,
+            "support_polygon_xy": support_polygon,
+            "support_vertex_count": support_count,
+            "zmp_support_world": support_zmp,
+            "zmp_support_margin": support_margin,
             "ground_normal_force": ground_fz,
             "contact_forces_pred": force_pred,
             "contact_forces_actual": foot_forces,
@@ -455,7 +583,8 @@ class WalkPlotter:
                 continue
             if key in ("zmp_actual", "zmp_actual_world") and not zmp_valid:
                 continue  # deliberately undefined without sufficient support force
-            if key in ("contact_friction_ratio_max", "contact_slip_speed_max"):
+            if key in ("contact_friction_ratio_max", "contact_slip_speed_max",
+                       "support_polygon_xy", "zmp_support_world", "zmp_support_margin"):
                 if np.isinf(value).any():
                     raise FloatingPointError(f"Infinite plot data: {key}")
                 continue  # NaN = no sufficiently loaded contact point
@@ -593,17 +722,87 @@ class WalkPlotter:
                 ax.set_xlabel("")
         fig5.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Figure 6: predicted ZMP vs actual contact-wrench ZMP. NaN samples
-        # are gaps, not zeros. Do not clip or smooth the measured ZMP.
-        fig6, axes6 = plt.subplots(1, 2, figsize=(13, 4.5), sharex=True,
-                                  constrained_layout=False)
-        fig6.suptitle(f"{self.case_name} | ZMP: MPC prediction / actual contact wrench",
+        # Figure 6: combine the original ZMP time histories with the
+        # support-polygon history and signed support margin for convenience.
+        # Top row: predicted ZMP vs actual contact-wrench ZMP in x/y.
+        # Bottom-left: world-XY ZMP trajectory and support polygon history.
+        # Bottom-right: signed Euclidean distance to the support boundary.
+        from matplotlib.cm import ScalarMappable
+        from matplotlib.colors import Normalize, LinearSegmentedColormap
+
+        fig6 = plt.figure(figsize=(14.0, 9.5), layout="constrained",
+                          num="ZMP / support polygon / margin")
+        gs6 = fig6.add_gridspec(2, 2, height_ratios=[1.0, 1.05])
+        ax6x = fig6.add_subplot(gs6[0, 0])
+        ax6y = fig6.add_subplot(gs6[0, 1], sharex=ax6x)
+        ax6xy = fig6.add_subplot(gs6[1, 0])
+        ax6m = fig6.add_subplot(gs6[1, 1], sharex=ax6x)
+        fig6.suptitle(f"{self.case_name} | ZMP: MPC / actual / support polygon / margin",
                       fontweight="bold")
-        for j, name in enumerate("xy"):
-            self._plot_pair(axes6[j], t, a.zmp_plan[:, j], a.zmp_actual[:, j],
-                            f"ZMP {name.upper()}", f"ZMP {name.upper()} (m)",
+
+        # Time histories of ZMP x and y.
+        for ax, j, name in ((ax6x, 0, "x"), (ax6y, 1, "y")):
+            self._plot_pair(ax, t, a.zmp_plan[:, j], a.zmp_actual[:, j],
+                            f"ZMP {name.upper()} (planning frame)", f"ZMP {name.upper()} (m)",
                             f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
-        fig6.tight_layout(rect=(0, 0, 1, 0.92))
+
+        # World-XY support polygon and actual ZMP trajectory.
+        valid_polys = np.flatnonzero(a.support_vertex_count >= 3)
+        last_poly = int(valid_polys[-1]) if valid_polys.size else -1
+        history, history_times = [], []
+        last_draw_time = -np.inf
+        last_contact = None
+        # Iterate even over no-support ticks so the return of contact is drawn.
+        for k in range(len(t)):
+            mode = tuple(a.support_contact_actual[k])
+            changed = mode != last_contact
+            last_contact = mode
+            if a.support_vertex_count[k] < 3 or k == last_poly:
+                continue
+            if t[k] - last_draw_time < SUPPORT_OUTLINE_INTERVAL_S - 1e-9 and not changed:
+                continue
+            v = a.support_polygon_xy[k, :a.support_vertex_count[k]]
+            history.append(np.vstack((v, v[0])))
+            history_times.append(t[k])
+            last_draw_time = t[k]
+        if history:
+            # Draw each exterior hull as its own solid, closed Line2D.
+            # Keep colors dark enough to remain visible on white backgrounds.
+            cmap = LinearSegmentedColormap.from_list(
+                "support_history", plt.get_cmap("viridis")(np.linspace(0.05, 0.75, 256)))
+            norm = Normalize(vmin=t[0], vmax=max(t[-1], t[0] + 1e-9))
+            for j, (closed, tk) in enumerate(zip(history, history_times)):
+                ax6xy.plot(closed[:, 0], closed[:, 1], linestyle="-",
+                          color=cmap(norm(tk)), linewidth=1.35, alpha=0.95,
+                          zorder=2, label="Support history" if j == 0 else "_nolegend_")
+            sm = ScalarMappable(norm=norm, cmap=cmap)
+            sm.set_array(np.asarray(history_times))
+            fig6.colorbar(sm, ax=ax6xy, label="Time (s)")
+        if last_poly >= 0:
+            v = a.support_polygon_xy[last_poly, :a.support_vertex_count[last_poly]]
+            closed = np.vstack((v, v[0]))
+            ax6xy.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.2,
+                      linestyle="-", zorder=3, label="Last valid support boundary")
+        xy = a.zmp_support_world
+        ax6xy.plot(xy[:, 0], xy[:, 1], color="tab:red", linewidth=1.4, zorder=4, label="ZMP")
+        valid_zmp = np.flatnonzero(np.isfinite(xy).all(axis=1))
+        if valid_zmp.size:
+            k = valid_zmp[-1]
+            ax6xy.plot(*xy[k], "o", color="tab:red", markersize=5, zorder=5, label="Last valid ZMP")
+        ax6xy.autoscale_view()
+        ax6xy.set(xlabel="World X (m)", ylabel="World Y (m)")
+        ax6xy.set_aspect("equal", adjustable="box")
+        ax6xy.grid(True, alpha=0.3)
+        ax6xy.set_title("World-XY support polygon and ZMP (active feet)", fontsize=11)
+        ax6xy.legend(loc="upper center", bbox_to_anchor=(0.5, -0.48), ncol=2, fontsize=8)
+
+        # Signed Euclidean distance to the same exterior hull.
+        ax6m.axhline(0., color="black", linestyle="--", linewidth=1, label="Boundary")
+        ax6m.plot(t, 1000*a.zmp_support_margin, color="tab:red", linewidth=1.2,
+                  label="ZMP margin")
+        self._style_axis(ax6m, "Signed ZMP stability margin", "ZMP margin (mm)")
+        ax6m.set_xlabel("Time (s)")
+        ax6m.legend(loc="best", fontsize=9)
 
         # Figure 7: record the actual CP pipeline at t[k], not the DCM
         # reconstructed at t[k+1]. Use mm for readability; held ticks
