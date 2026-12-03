@@ -13,10 +13,7 @@ from mjlab.rl import (
     RslRlVecEnvWrapper,
 )
 
-from mjlab.utils.torch import (
-    configure_torch_backends,
-)
-
+from mjlab.utils.torch import configure_torch_backends
 from mjlab.viewer import NativeMujocoViewer
 
 from .env import ModelBasedEnv
@@ -36,7 +33,7 @@ from .agent_cfg import (
 
 
 # ============================================================
-# 1. PLAY DEFAULTS
+# 1. PLAY CONFIGURATION
 # ============================================================
 
 DEVICE = "cuda:0"
@@ -58,11 +55,10 @@ PLAY_MODES = (
 
 
 # ============================================================
-# 2. MUJOCO CONTACT VIEWER
+# 2. MUJOCO VIEWER
 # ============================================================
 
 class ContactViewer(NativeMujocoViewer):
-    """MuJoCo viewer with contact visualization."""
 
     def __init__(
         self,
@@ -83,43 +79,33 @@ class ContactViewer(NativeMujocoViewer):
         super().setup()
 
         assert self.viewer is not None
-
         assert self.mjm is not None
 
         with self.viewer.lock():
 
             flags = self.viewer.opt.flags
 
-            # Display contact points.
-
+            # Contact points.
             flags[
                 mujoco.mjtVisFlag.mjVIS_CONTACTPOINT
             ] = 1
 
-            # Display contact forces.
-
+            # Contact force arrows.
             flags[
                 mujoco.mjtVisFlag.mjVIS_CONTACTFORCE
             ] = 1
 
-            # Display the resultant contact force.
-
+            # Resultant contact forces.
             flags[
                 mujoco.mjtVisFlag.mjVIS_CONTACTSPLIT
             ] = 0
 
             # Visualization scale only.
+            self.mjm.vis.map.force *= self.force_scale
 
-            self.mjm.vis.map.force *= (
-                self.force_scale
-            )
-
-        self.viewer.sync(
-            state_only=False,
-        )
+        self.viewer.sync(state_only=False)
 
         print("[INFO] Contact points: ON")
-
         print("[INFO] Contact forces: ON")
 
         print(
@@ -133,7 +119,7 @@ class ContactViewer(NativeMujocoViewer):
 # ============================================================
 
 class PlayPolicy:
-    """Unified policy for Model-Based and Residual RL."""
+    """Model-Based or deterministic Residual RL policy."""
 
     def __init__(
         self,
@@ -142,30 +128,21 @@ class PlayPolicy:
     ) -> None:
 
         if mode not in PLAY_MODES:
-
-            raise ValueError(
-                f"Invalid play mode: {mode}"
-            )
+            raise ValueError(f"Invalid mode: {mode}")
 
         if mode == "residual_rl" and actor is None:
-
             raise ValueError(
                 "Residual RL requires a loaded actor."
             )
 
         self.mode = mode
-
         self.actor = actor
 
     @torch.no_grad()
-    def __call__(
-        self,
-        obs,
-    ) -> torch.Tensor:
+    def __call__(self, obs) -> torch.Tensor:
 
-        # ----------------------------------------------------
-        # 3.1. MODEL-BASED ONLY
-        # ----------------------------------------------------
+        # Model-Based only:
+        # q_cmd = q_MB
 
         if self.mode == "model_based":
 
@@ -175,9 +152,8 @@ class PlayPolicy:
                 device=obs["actor"].device,
             )
 
-        # ----------------------------------------------------
-        # 3.2. DETERMINISTIC RESIDUAL RL
-        # ----------------------------------------------------
+        # Deterministic Residual RL:
+        # q_cmd = q_MB + alpha * actor_mean
 
         return self.actor(
             obs,
@@ -193,27 +169,22 @@ def parse_args() -> argparse.Namespace:
 
     parser = argparse.ArgumentParser(
         description=(
-            "Play Open Duck Mini V2 using "
-            "Model-Based or Residual PPO."
+            "Open Duck Mini V2 - "
+            "Model-Based and Residual RL evaluation."
         ),
     )
 
     parser.add_argument(
         "--mode",
-        type=str,
         choices=PLAY_MODES,
         default=DEFAULT_MODE,
-        help="Walking controller mode.",
     )
 
     parser.add_argument(
         "--checkpoint",
         type=str,
         default="latest",
-        help=(
-            "Checkpoint path or 'latest'. "
-            "Not required in Model-Based mode."
-        ),
+        help="Checkpoint path or 'latest'.",
     )
 
     parser.add_argument(
@@ -227,24 +198,20 @@ def parse_args() -> argparse.Namespace:
         "--duration",
         type=float,
         default=DEFAULT_DURATION,
-        help=(
-            "Simulation duration [s]. "
-            "Use 0 to run until the viewer closes."
-        ),
+        help="Simulation duration [s]. 0 = unlimited.",
     )
 
     parser.add_argument(
         "--seed",
         type=int,
         default=SEED,
-        help="Random seed.",
     )
 
     parser.add_argument(
         "--log-root",
         type=Path,
         default=Path(DEFAULT_LOG_ROOT),
-        help="Root directory for training logs.",
+        help="Root directory containing PPO checkpoints.",
     )
 
     parser.add_argument(
@@ -257,48 +224,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--headless",
         action="store_true",
-        help="Run without the MuJoCo viewer.",
+        help="Run without MuJoCo viewer.",
     )
 
     args = parser.parse_args()
 
-    # --------------------------------------------------------
-    # 4.1. VALIDATE ARGUMENTS
-    # --------------------------------------------------------
+    # Validate velocity command.
 
-    if not (
-        VX_RANGE[0]
-        <= args.vx
-        <= VX_RANGE[1]
-    ):
+    if not VX_RANGE[0] <= args.vx <= VX_RANGE[1]:
 
         parser.error(
             f"--vx must be in "
             f"[{VX_RANGE[0]}, {VX_RANGE[1]}] m/s."
         )
 
+    # Validate simulation duration.
+
     if (
         not math.isfinite(args.duration)
         or args.duration < 0.0
     ):
+        parser.error("--duration must be finite and >= 0.")
 
-        parser.error(
-            "--duration must be finite and >= 0."
-        )
+    # Validate visualization scale.
 
     if (
         not math.isfinite(args.force_scale)
         or args.force_scale <= 0.0
     ):
+        parser.error("--force-scale must be finite and > 0.")
 
-        parser.error(
-            "--force-scale must be finite and > 0."
-        )
-
-    if (
-        args.headless
-        and args.duration == 0.0
-    ):
+    if args.headless and args.duration == 0.0:
 
         parser.error(
             "Headless mode requires --duration > 0."
@@ -306,15 +262,13 @@ def parse_args() -> argparse.Namespace:
 
     if not torch.cuda.is_available():
 
-        parser.error(
-            "CUDA is not available."
-        )
+        parser.error("CUDA is not available.")
 
     return args
 
 
 # ============================================================
-# 5. FIND CHECKPOINT
+# 5. CHECKPOINT SELECTION
 # ============================================================
 
 def find_checkpoint(
@@ -322,17 +276,11 @@ def find_checkpoint(
     log_root: Path,
 ) -> Path:
 
-    # --------------------------------------------------------
-    # 5.1. EXPLICIT CHECKPOINT
-    # --------------------------------------------------------
+    # Explicit checkpoint.
 
     if checkpoint != "latest":
 
-        path = (
-            Path(checkpoint)
-            .expanduser()
-            .resolve()
-        )
+        path = Path(checkpoint).expanduser().resolve()
 
         if not path.is_file():
 
@@ -342,9 +290,7 @@ def find_checkpoint(
 
         return path
 
-    # --------------------------------------------------------
-    # 5.2. LATEST COMPLETED CHECKPOINT
-    # --------------------------------------------------------
+    # Automatically select the latest completed checkpoint.
 
     search_dir = (
         log_root.expanduser().resolve()
@@ -352,43 +298,31 @@ def find_checkpoint(
     )
 
     candidates = [
-
         path
-
-        for path in search_dir.glob(
-            "*/model_*.pt"
-        )
-
+        for path in search_dir.glob("*/model_*.pt")
         if (
             path.is_file()
-            and path.stem.removeprefix(
-                "model_"
-            ).isdigit()
+            and path.stem.removeprefix("model_").isdigit()
         )
     ]
 
     if not candidates:
 
         raise FileNotFoundError(
-            f"No completed PPO checkpoint found "
-            f"under {search_dir}."
+            f"No PPO checkpoint found under {search_dir}."
         )
 
     return max(
         candidates,
         key=lambda path: (
             path.stat().st_mtime_ns,
-            int(
-                path.stem.removeprefix(
-                    "model_"
-                )
-            ),
+            int(path.stem.removeprefix("model_")),
         ),
     )
 
 
 # ============================================================
-# 6. EVALUATION CONFIGURATION
+# 6. EVALUATION ENVIRONMENT CONFIGURATION
 # ============================================================
 
 def get_evaluation_cfg(
@@ -405,47 +339,27 @@ def get_evaluation_cfg(
 
     cfg.seed = seed
 
-    # --------------------------------------------------------
-    # 6.1. FIX THE VELOCITY TARGET
-    # --------------------------------------------------------
+    # Fixed velocity command.
 
     twist = cfg.commands["twist"]
 
-    twist.ranges.lin_vel_x = (
-        vx,
-        vx,
-    )
+    twist.ranges.lin_vel_x = (vx, vx)
+    twist.ranges.lin_vel_y = (0.0, 0.0)
+    twist.ranges.ang_vel_z = (0.0, 0.0)
 
-    twist.ranges.lin_vel_y = (
-        0.0,
-        0.0,
-    )
-
-    twist.ranges.ang_vel_z = (
-        0.0,
-        0.0,
-    )
-
-    # --------------------------------------------------------
-    # 6.2. WORLD-FRAME VELOCITY COMMAND
-    # --------------------------------------------------------
+    # World-frame velocity command.
 
     twist.rel_world_envs = 1.0
-
     twist.rel_forward_envs = 0.0
-
     twist.rel_standing_envs = 0.0
-
     twist.rel_heading_envs = 0.0
 
     twist.heading_command = False
-
     twist.init_velocity_prob = 0.0
-
-    # Retain adaptive quintic velocity interpolation.
 
     twist.debug_vis = False
 
+    # Keep adaptive quintic velocity interpolation.
     # Disable curriculum updates during evaluation.
 
     cfg.curriculum = {}
@@ -465,9 +379,7 @@ def load_actor(
     agent_cfg = get_ppo_cfg()
 
     agent_cfg.clip_actions = None
-
     agent_cfg.logger = "tensorboard"
-
     agent_cfg.upload_model = False
 
     runner = MjlabOnPolicyRunner(
@@ -477,22 +389,13 @@ def load_actor(
         device=DEVICE,
     )
 
-    # Load only the Actor state.
-    #
-    # Includes:
-    # - MLP weights and biases.
-    # - Observation normalization statistics.
-    # - Gaussian distribution parameters.
+    # Load Actor weights, observation normalization
+    # and Gaussian distribution parameters.
 
     runner.load(
         str(checkpoint),
-
-        load_cfg={
-            "actor": True,
-        },
-
+        load_cfg={"actor": True},
         strict=True,
-
         map_location=DEVICE,
     )
 
@@ -501,20 +404,11 @@ def load_actor(
     )
 
     actor.eval()
-
     actor.requires_grad_(False)
 
-    print(
-        "[INFO] Actor loaded successfully."
-    )
-
-    print(
-        "[INFO] Deterministic policy: ON."
-    )
-
-    print(
-        "[INFO] Learning updates: OFF."
-    )
+    print("[INFO] Actor loaded successfully.")
+    print("[INFO] Deterministic policy: ON.")
+    print("[INFO] Learning updates: OFF.")
 
     return actor
 
@@ -528,13 +422,11 @@ def validate_environment(
 ) -> None:
 
     actor_dim = (
-        env.observation_manager
-        .group_obs_dim["actor"]
+        env.observation_manager.group_obs_dim["actor"]
     )
 
     critic_dim = (
-        env.observation_manager
-        .group_obs_dim["critic"]
+        env.observation_manager.group_obs_dim["critic"]
     )
 
     action_dim = (
@@ -557,8 +449,7 @@ def validate_environment(
     if env.manual_commands:
 
         raise RuntimeError(
-            "Play requires the automatic "
-            "SmoothVelocityCommand."
+            "Play requires SmoothVelocityCommand."
         )
 
 
@@ -604,7 +495,7 @@ def run_headless(
     for k in range(num_steps):
 
         # ----------------------------------------------------
-        # 9.1. READ CURRENT MODEL-BASED REFERENCE
+        # 9.1. CURRENT MODEL-BASED REFERENCE
         # ----------------------------------------------------
 
         q_mb = manager.q_mb.clone()
@@ -618,8 +509,7 @@ def run_headless(
         if action.shape != (NUM_ENVS, 10):
 
             raise RuntimeError(
-                f"Invalid action shape: "
-                f"{action.shape}"
+                f"Invalid action shape: {action.shape}"
             )
 
         if not torch.isfinite(action).all():
@@ -628,28 +518,23 @@ def run_headless(
                 f"Non-finite action at step {k}."
             )
 
-        expected_delta_q = (
-            ACTION_SCALE * action
-        )
+        expected_delta_q = ACTION_SCALE * action
 
-        expected_q_cmd = (
-            q_mb + expected_delta_q
-        )
+        expected_q_cmd = q_mb + expected_delta_q
 
         # ----------------------------------------------------
         # 9.3. EXECUTE CONTROL STEP
         # ----------------------------------------------------
 
-        obs, reward, dones, extras = (
-            wrapped_env.step(action)
+        obs, reward, dones, extras = wrapped_env.step(
+            action
         )
 
         # ----------------------------------------------------
-        # 9.4. VALIDATE APPLIED JOINT COMMANDS
+        # 9.4. VALIDATE JOINT COMMAND
         # ----------------------------------------------------
 
-        # Reset environments contain newly initialized
-        # action buffers, so exclude them from this check.
+        # Exclude environments that have just reset.
 
         active = ~dones.bool()
 
@@ -665,22 +550,20 @@ def run_headless(
                 expected_q_cmd[active],
             )
 
-        if not torch.isfinite(
-            obs["actor"]
-        ).all():
+        # ----------------------------------------------------
+        # 9.5. VALIDATE OBSERVATION AND REWARD
+        # ----------------------------------------------------
+
+        if not torch.isfinite(obs["actor"]).all():
 
             raise RuntimeError(
-                f"Non-finite actor observation "
-                f"at step {k}."
+                f"Non-finite actor observation at step {k}."
             )
 
-        if not torch.isfinite(
-            obs["critic"]
-        ).all():
+        if not torch.isfinite(obs["critic"]).all():
 
             raise RuntimeError(
-                f"Non-finite critic observation "
-                f"at step {k}."
+                f"Non-finite critic observation at step {k}."
             )
 
         if not torch.isfinite(reward).all():
@@ -690,7 +573,7 @@ def run_headless(
             )
 
         # ----------------------------------------------------
-        # 9.5. ACCUMULATE EVALUATION STATISTICS
+        # 9.6. ACCUMULATE STATISTICS
         # ----------------------------------------------------
 
         total_reward += reward
@@ -703,18 +586,14 @@ def run_headless(
         )
 
     # --------------------------------------------------------
-    # 9.6. EVALUATION SUMMARY
+    # 9.7. EVALUATION SUMMARY
     # --------------------------------------------------------
 
     print("\n===== HEADLESS EVALUATION SUMMARY =====")
 
-    print(
-        f"Mode: {policy.mode}"
-    )
+    print(f"Mode: {policy.mode}")
 
-    print(
-        f"Control steps: {num_steps}"
-    )
+    print(f"Control steps: {num_steps}")
 
     print(
         f"Simulation time: "
@@ -751,13 +630,11 @@ def run_headless(
         f"{env.velocity_command.tolist()}"
     )
 
-    print(
-        "\nHEADLESS EVALUATION COMPLETED."
-    )
+    print("\nHEADLESS EVALUATION COMPLETED.")
 
 
 # ============================================================
-# 10. MAIN PLAY FUNCTION
+# 10. MAIN FUNCTION
 # ============================================================
 
 def main() -> None:
@@ -765,25 +642,18 @@ def main() -> None:
     args = parse_args()
 
     # --------------------------------------------------------
-    # 10.1. CONFIGURE TORCH AND CUDA
+    # 10.1. CONFIGURE CUDA AND RANDOM SEED
     # --------------------------------------------------------
 
-    torch.cuda.set_device(
-        torch.device(DEVICE)
-    )
+    torch.cuda.set_device(torch.device(DEVICE))
 
     configure_torch_backends()
 
-    torch.manual_seed(
-        args.seed
-    )
-
-    torch.cuda.manual_seed_all(
-        args.seed
-    )
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
 
     # --------------------------------------------------------
-    # 10.2. CHECKPOINT SELECTION
+    # 10.2. SELECT CHECKPOINT
     # --------------------------------------------------------
 
     checkpoint = None
@@ -800,58 +670,38 @@ def main() -> None:
     # --------------------------------------------------------
 
     num_steps = (
-
         None
-
         if args.duration == 0.0
-
-        else math.ceil(
-            args.duration / CONTROL_DT
-        )
+        else math.ceil(args.duration / CONTROL_DT)
     )
 
     # --------------------------------------------------------
-    # 10.4. PRINT INFORMATION
+    # 10.4. PRINT EVALUATION INFORMATION
     # --------------------------------------------------------
 
     print("\n" + "=" * 65)
-
     print("OPEN DUCK MINI V2 - WALKING EVALUATION")
-
     print("=" * 65)
 
     print(f"Mode              : {args.mode}")
-
     print(f"Device            : {DEVICE}")
-
     print(f"Number of envs    : {NUM_ENVS}")
-
     print(f"Random seed       : {args.seed}")
-
     print(f"Target vx         : {args.vx:.3f} m/s")
-
     print("Target vy         : 0.000 m/s")
-
-    print(
-        f"Control timestep  : {CONTROL_DT:.4f} s"
-    )
-
+    print(f"Control timestep  : {CONTROL_DT:.4f} s")
     print(f"Action scale      : {ACTION_SCALE}")
-
     print("Action clipping   : None")
-
     print(f"Duration          : {args.duration} s")
-
     print(f"Control steps     : {num_steps}")
-
     print(f"Headless          : {args.headless}")
-
     print(f"Checkpoint        : {checkpoint}")
+    print("CSV logging       : OFF")
 
     print("=" * 65 + "\n")
 
     # --------------------------------------------------------
-    # 10.5. CREATE EVALUATION ENVIRONMENT
+    # 10.5. CREATE ENVIRONMENT
     # --------------------------------------------------------
 
     cfg = get_evaluation_cfg(
@@ -876,7 +726,7 @@ def main() -> None:
         )
 
         # ----------------------------------------------------
-        # 10.6. CREATE PLAY POLICY
+        # 10.6. CREATE POLICY
         # ----------------------------------------------------
 
         actor = None
@@ -894,7 +744,7 @@ def main() -> None:
         )
 
         # ----------------------------------------------------
-        # 10.7. HEADLESS MODE
+        # 10.7. HEADLESS EVALUATION
         # ----------------------------------------------------
 
         if args.headless:
@@ -913,17 +763,9 @@ def main() -> None:
         # 10.8. MUJOCO VIEWER
         # ----------------------------------------------------
 
-        print(
-            "[INFO] Starting MuJoCo viewer."
-        )
-
-        print(
-            "[INFO] Space: Pause / Resume"
-        )
-
-        print(
-            "[INFO] Enter: Reset environment"
-        )
+        print("[INFO] Starting MuJoCo viewer.")
+        print("[INFO] Space: Pause / Resume")
+        print("[INFO] Enter: Reset environment")
 
         viewer = ContactViewer(
             env=wrapped_env,
@@ -939,19 +781,14 @@ def main() -> None:
 
     except KeyboardInterrupt:
 
-        print(
-            "\n[INFO] Evaluation interrupted."
-        )
+        print("\n[INFO] Evaluation interrupted.")
 
     finally:
 
         if env is not None:
-
             env.close()
 
-        print(
-            "[INFO] Environment closed."
-        )
+        print("[INFO] Environment closed.")
 
 
 if __name__ == "__main__":
