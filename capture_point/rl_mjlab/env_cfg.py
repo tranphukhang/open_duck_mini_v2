@@ -77,7 +77,7 @@ ENV_SPACING = 2.0
 
 ACTION_SCALE = 0.1
 
-VX_RANGE = (0.0, 0.1)
+VX_RANGE = (-0.1, 0.2)
 
 VY_RANGE = (0.0, 0.0)
 
