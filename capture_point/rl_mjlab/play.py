@@ -3,10 +3,13 @@ from __future__ import annotations
 import argparse
 import math
 from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 import torch
-from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+from mjlab.rl import MjlabOnPolicyRunner
+
+from .diagnostics import DiagnosticVecEnv
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
@@ -19,6 +22,7 @@ NUM_ENVS = 1
 DEFAULT_VX = 0.06
 DEFAULT_DURATION = 20.0
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
+DEFAULT_EVAL_ROOT = "logs/adaptive_eval"
 DEFAULT_MODE = "adaptive_rl"
 PLAY_MODES = ("model_based", "adaptive_rl")
 
@@ -46,6 +50,9 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--log-root", type=Path, default=Path(DEFAULT_LOG_ROOT))
     parser.add_argument("--force-scale", type=float, default=1.0)
+    parser.add_argument("--output-dir", type=Path, default=None,
+                        help="New directory for CSV and plots; default: logs/adaptive_eval/<timestamp>_<mode>")
+    parser.add_argument("--no-trace", action="store_true", help="Disable evaluation CSV and plots")
     parser.add_argument("--headless", action="store_true")
     args = parser.parse_args()
     if not VX_RANGE[0] <= args.vx <= VX_RANGE[1]:
@@ -157,14 +164,22 @@ def main():
     num_steps = None if args.duration == 0 else math.ceil(args.duration / CONTROL_DT)
     cfg = get_evaluation_cfg(args.vx, args.seed, not args.headless)
     print(f"Mode: {args.mode} | vx: {args.vx} | duration: {args.duration} | seed: {args.seed}")
-    print(f"Checkpoint: {checkpoint} | Headless: {args.headless} | CSV logging: OFF")
-    env = None
+    output_dir = args.output_dir
+    if output_dir is None:
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S_%f")
+        output_dir = Path(DEFAULT_EVAL_ROOT) / f"{stamp}_{args.mode}"
+    output_dir = output_dir.expanduser().resolve()
+    print(f"Checkpoint: {checkpoint} | Headless: {args.headless}")
+    print(f"Evaluation trace: {'OFF' if args.no_trace else output_dir}")
+    env = wrapped = None
     try:
         env = ModelBasedEnv(cfg, device=DEVICE)
         validate_policy_env(env)
-        wrapped = RslRlVecEnvWrapper(env, clip_actions=get_ppo_cfg().clip_actions)
+        wrapped = DiagnosticVecEnv(env, clip_actions=get_ppo_cfg().clip_actions)
         actor = load_actor(wrapped, checkpoint) if checkpoint is not None else None
         policy = PlayPolicy(args.mode, actor)
+        if not args.no_trace:
+            wrapped.enable_evaluation(output_dir, args.mode)
         if args.headless:
             run_headless(wrapped, policy, num_steps)
         else:
@@ -176,6 +191,8 @@ def main():
     except KeyboardInterrupt:
         print("Evaluation interrupted.")
     finally:
+        if wrapped is not None:
+            wrapped.finish_diagnostics()
         if env is not None:
             env.close()
 

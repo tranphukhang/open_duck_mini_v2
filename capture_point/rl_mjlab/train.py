@@ -6,7 +6,10 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
-from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
+from mjlab.rl import MjlabOnPolicyRunner
+from torch.utils.tensorboard import SummaryWriter
+
+from .diagnostics import DiagnosticVecEnv
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
@@ -68,6 +71,7 @@ def main():
     print(f"Actor observations: {OBS_DIM}")
     print(f"Critic observations: {CRITIC_OBS_DIM}")
     print(f"Actions: {ACTION_DIM} | normalized bounds [-1, 1]")
+    print(f"Initial Gaussian STD: {agent.actor.distribution_cfg['init_std']} | Entropy coefficient: {agent.algorithm.entropy_coef}")
     print(f"CP gain: nominal={CP_GAIN_NOMINAL}, min={CP_GAIN_MIN}, max={CP_GAIN_MAX}")
     print(f"Swing height (m): nominal={SWING_HEIGHT_NOMINAL}, min={SWING_HEIGHT_MIN}, max={SWING_HEIGHT_MAX}")
     print("Height update: planned DSP -> SSP; held throughout SSP")
@@ -76,11 +80,11 @@ def main():
     print(f"Seed: {args.seed} | Target iterations: {args.max_iterations}")
     print(f"Logs: {log_dir}")
 
-    env = runner = None
+    env = runner = wrapped = diagnostic_writer = None
     try:
         env = ModelBasedEnv(cfg, device=DEVICE)
         validate_policy_env(env)
-        wrapped = RslRlVecEnvWrapper(env, clip_actions=agent.clip_actions)
+        wrapped = DiagnosticVecEnv(env, clip_actions=agent.clip_actions)
         obs = wrapped.get_observations()
         for name in ("policy", "privileged"):
             if not torch.isfinite(obs[name]).all():
@@ -101,6 +105,16 @@ def main():
         if remaining <= 0:
             print("No remaining training iterations.")
             return
+        # Same TensorBoard run, separate event file to avoid altering the
+        # RSL-RL logger. The rollout index starts at the actual resume iteration.
+        diagnostic_writer = SummaryWriter(log_dir=str(log_dir), filename_suffix=".adaptive")
+        wrapped.enable_training(
+            actor=runner.alg.get_policy(),
+            writer=diagnostic_writer,
+            steps_per_iteration=agent.num_steps_per_env,
+            start_iteration=runner.current_learning_iteration,
+        )
+        print("Adaptive diagnostics: Actor / Action / Adaptive / CapturePoint")
         runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=False)
         print("Final checkpoint:", log_dir / f"model_{runner.current_learning_iteration}.pt")
     except KeyboardInterrupt:
@@ -113,6 +127,10 @@ def main():
             except Exception as exc:
                 print(f"Could not save interrupt checkpoint: {exc}")
     finally:
+        if wrapped is not None:
+            wrapped.finish_diagnostics()
+        if diagnostic_writer is not None:
+            diagnostic_writer.close()
         if env is not None:
             env.close()
 
