@@ -17,7 +17,7 @@ ACTIVATION = "elu"
 
 OBS_NORMALIZATION = True
 
-INITIAL_NOISE_STD = 0.3
+INITIAL_NOISE_STD = 1.0
 
 
 # ============================================================
