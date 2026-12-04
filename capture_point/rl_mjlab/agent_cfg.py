@@ -21,7 +21,7 @@ DESIRED_KL = 0.01
 
 SEED = 42
 NUM_STEPS_PER_ENV = 96
-MAX_ITERATIONS = 600
+MAX_ITERATIONS = 100
 SAVE_INTERVAL = 50
 EXPERIMENT_NAME = "open_duck_mini_v2_residual_rl"
 RUN_NAME = "model_based_residual_ppo"

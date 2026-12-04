@@ -31,15 +31,14 @@ WZ_RANGE = (0.0, 0.0)
 
 OBS_DIM = 6 + 3 * len(JOINT_NAMES) + 2 + 2
 ACTION_DIM = len(JOINT_NAMES)
-TRACKING_VEL_STD = 0.1
+TRACKING_VEL_STD = 0.05
 MAX_BODY_TILT_DEG = 60.0
 REWARD_WEIGHTS = {
     "tracking_lin_vel": 2.0,
     "flat_orientation": -1.0,
     "ang_vel_xy": -0.05,
-    "residual_l2": -0.01,
+    "residual_l2": -0.05,
     "action_rate_l2": -0.01,
-    "joint_vel_l2": -0.0001,
     "joint_pos_limits": -1.0,
     "termination": -10.0,
 }

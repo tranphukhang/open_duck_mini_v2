@@ -12,7 +12,7 @@ from .env_cfg import get_env_cfg, CONTROL_DT, ACTION_SCALE, VX_RANGE, OBS_DIM, A
 from .agent_cfg import get_ppo_cfg, SEED, MAX_ITERATIONS
 
 DEVICE = "cuda:0"
-DEFAULT_NUM_ENVS = 256
+DEFAULT_NUM_ENVS = 512
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
 
 

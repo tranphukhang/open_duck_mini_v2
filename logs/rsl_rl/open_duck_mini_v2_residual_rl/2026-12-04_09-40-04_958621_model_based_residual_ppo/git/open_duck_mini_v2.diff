@@ -1,0 +1,134 @@
+--- git commit ---
+b17e1ea39eb087f26eb2b722ec448ab69c977670
+
+
+--- git status ---
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add/rm <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   MUJOCO_LOG.TXT
+	modified:   capture_point/rl_mjlab/agent_cfg.py
+	modified:   capture_point/rl_mjlab/train.py
+	deleted:    logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/events.out.tfevents.1796293555.khang-Nitro-AN515-57.12604.0
+	deleted:    logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/git/open_duck_mini_v2.diff
+	deleted:    logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_0.pt
+	deleted:    logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_1.pt
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-04_09-40-04_958621_model_based_residual_ppo/
+
+no changes added to commit (use "git add" and/or "git commit -a") 
+
+
+--- git diff ---
+diff --git a/MUJOCO_LOG.TXT b/MUJOCO_LOG.TXT
+index 506c4fd..0c69cab 100644
+--- a/MUJOCO_LOG.TXT
++++ b/MUJOCO_LOG.TXT
+@@ -430,3 +430,21 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+ integrator: parent has 0 (default), child has 3, keeping parent value
+ cone: parent has 0 (default), child has 1, keeping parent value
+ 
++WARNING Fri Dec  4 09:37:01 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Fri Dec  4 09:37:50 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Fri Dec  4 09:40:05 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
+diff --git a/capture_point/rl_mjlab/agent_cfg.py b/capture_point/rl_mjlab/agent_cfg.py
+index 61e4a5f..68e294f 100644
+--- a/capture_point/rl_mjlab/agent_cfg.py
++++ b/capture_point/rl_mjlab/agent_cfg.py
+@@ -21,7 +21,7 @@ DESIRED_KL = 0.01
+ 
+ SEED = 42
+ NUM_STEPS_PER_ENV = 96
+-MAX_ITERATIONS = 600
++MAX_ITERATIONS = 100
+ SAVE_INTERVAL = 50
+ EXPERIMENT_NAME = "open_duck_mini_v2_residual_rl"
+ RUN_NAME = "model_based_residual_ppo"
+diff --git a/capture_point/rl_mjlab/train.py b/capture_point/rl_mjlab/train.py
+index c49be51..c618d9c 100644
+--- a/capture_point/rl_mjlab/train.py
++++ b/capture_point/rl_mjlab/train.py
+@@ -12,7 +12,7 @@ from .env_cfg import get_env_cfg, CONTROL_DT, ACTION_SCALE, VX_RANGE, OBS_DIM, A
+ from .agent_cfg import get_ppo_cfg, SEED, MAX_ITERATIONS
+ 
+ DEVICE = "cuda:0"
+-DEFAULT_NUM_ENVS = 256
++DEFAULT_NUM_ENVS = 512
+ DEFAULT_LOG_ROOT = "logs/rsl_rl"
+ 
+ 
+diff --git a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/events.out.tfevents.1796293555.khang-Nitro-AN515-57.12604.0 b/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/events.out.tfevents.1796293555.khang-Nitro-AN515-57.12604.0
+deleted file mode 100644
+index e5b9449..0000000
+Binary files a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/events.out.tfevents.1796293555.khang-Nitro-AN515-57.12604.0 and /dev/null differ
+diff --git a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/git/open_duck_mini_v2.diff b/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/git/open_duck_mini_v2.diff
+deleted file mode 100644
+index cdb3d37..0000000
+--- a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/git/open_duck_mini_v2.diff
++++ /dev/null
+@@ -1,36 +0,0 @@
+---- git commit ---
+-33d760f6e8891d313c28b49fc58231d0df542fa9
+-
+-
+---- git status ---
+-On branch main
+-Your branch is up to date with 'origin/main'.
+-
+-Changes not staged for commit:
+-  (use "git add <file>..." to update what will be committed)
+-  (use "git restore <file>..." to discard changes in working directory)
+-	modified:   MUJOCO_LOG.TXT
+-
+-Untracked files:
+-  (use "git add <file>..." to include in what will be committed)
+-	capture_point/rl_mjlab/train.py
+-	logs/rsl_rl/open_duck_mini_v2_residual_rl/
+-
+-no changes added to commit (use "git add" and/or "git commit -a") 
+-
+-
+---- git diff ---
+-diff --git a/MUJOCO_LOG.TXT b/MUJOCO_LOG.TXT
+-index 4710b72..9f94102 100644
+---- a/MUJOCO_LOG.TXT
+-+++ b/MUJOCO_LOG.TXT
+-@@ -388,3 +388,9 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+- integrator: parent has 0 (default), child has 3, keeping parent value
+- cone: parent has 0 (default), child has 1, keeping parent value
+- 
+-+WARNING Thu Dec  3 17:25:53 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+-+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+-+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+-+integrator: parent has 0 (default), child has 3, keeping parent value
+-+cone: parent has 0 (default), child has 1, keeping parent value
+-+
+\ No newline at end of file
+diff --git a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_0.pt b/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_0.pt
+deleted file mode 100644
+index 43d8896..0000000
+Binary files a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_0.pt and /dev/null differ
+diff --git a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_1.pt b/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_1.pt
+deleted file mode 100644
+index 7b88a96..0000000
+Binary files a/logs/rsl_rl/open_duck_mini_v2_residual_rl/2026-12-03_17-25-53_459648_model_based_residual_ppo/model_1.pt and /dev/null differ
