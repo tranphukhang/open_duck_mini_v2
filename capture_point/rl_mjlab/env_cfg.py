@@ -85,7 +85,7 @@ ACTION_DIM = len(JOINT_NAMES)
 # 4. REWARD PARAMETERS
 # ============================================================
 
-TRACKING_VEL_STD = 0.05
+TRACKING_VEL_STD = 0.1
 MIN_FOOT_WIDTH = 0.12
 
 MAX_BODY_TILT_DEG = 60.0

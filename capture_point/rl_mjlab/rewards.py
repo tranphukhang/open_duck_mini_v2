@@ -14,7 +14,7 @@ if TYPE_CHECKING:
 
 def tracking_lin_vel(
     env: ModelBasedEnv,
-    std: float = 0.05,
+    std: float = 0.1,
 ) -> torch.Tensor:
 
     actual = env.scene[
