@@ -36,5 +36,6 @@ def joint_torques_l2(env: ModelBasedEnv) -> torch.Tensor:
 
 
 def action_rate_l2(env: ModelBasedEnv) -> torch.Tensor:
-    term = env.action_manager.get_term("adaptive_action")
-    return (term.applied_action - term.previous_applied_action).square().sum(dim=-1)
+    # Raw Gaussian samples before AdaptiveAction clipping and height latching.
+    # Requires wrapper clip_actions=None (as in agent_cfg.py).
+    return (env.action_manager.action - env.action_manager.prev_action).square().sum(dim=-1)

@@ -14,8 +14,8 @@ import torch
 from mjlab.rl import RslRlVecEnvWrapper
 
 from .adaptive_action import (
-    ACTION_DIM, CP_GAIN_MIN, CP_GAIN_MAX,
-    SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, map_parameters,
+    ACTION_DIM, CP_GAIN_NOMINAL, CP_GAIN_MIN, CP_GAIN_MAX,
+    SWING_HEIGHT_NOMINAL, SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, map_parameters,
 )
 
 
@@ -266,16 +266,19 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     for i, axis in enumerate(AXIS_NAMES):
         ax = axes[i]
         ax.step(t, data[f"gain_{axis}"], where="post", label="Applied gain")
-        ax.axhline(0.3, ls="--", color="0.4", label="Nominal gain")
-        ax.set_ylim(-0.05, 1.05)
+        ax.axhline(CP_GAIN_NOMINAL[i], ls="--", color="0.4", label="Nominal gain")
+        gain_pad = 0.05 * (CP_GAIN_MAX[i] - CP_GAIN_MIN[i])
+        ax.set_ylim(CP_GAIN_MIN[i] - gain_pad, CP_GAIN_MAX[i] + gain_pad)
         ax.set_ylabel(f"K_{axis}")
     ax = axes[2]
     ax.plot(t, 1000.0 * data["requested_height_m"], alpha=0.5, label="Requested height")
     ax.step(t, 1000.0 * data["swing_height_m"], where="post", label="Latched height")
     ax.scatter(t[swing], 1000.0 * data["swing_height_m"][swing], s=10, label="SSP entry")
-    ax.axhline(10.0, ls="--", color="0.4", label="Nominal height")
+    ax.axhline(1000.0 * SWING_HEIGHT_NOMINAL, ls="--", color="0.4", label="Nominal height")
     ax.set_ylabel("Swing height (mm)")
-    ax.set_ylim(4.5, 15.5)
+    height_pad_mm = 50.0 * (SWING_HEIGHT_MAX - SWING_HEIGHT_MIN)
+    ax.set_ylim(1000.0 * SWING_HEIGHT_MIN - height_pad_mm,
+                1000.0 * SWING_HEIGHT_MAX + height_pad_mm)
     finish(fig, axes, "adaptive_parameters.png")
 
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
