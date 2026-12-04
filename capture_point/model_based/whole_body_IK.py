@@ -13,7 +13,7 @@ class IkWeights:
     com: float = 100.0
     foot_pos: float = 100.0
     foot_rot: float = 30.0
-    base_rot: tuple = (0.05, 5.0, 5.0)
+    base_rot: tuple = (2.5, 5.0, 5.0)
     posture: float = 1e-3
 
     damping: float = 1e-4

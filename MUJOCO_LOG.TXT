@@ -502,3 +502,57 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
 integrator: parent has 0 (default), child has 3, keeping parent value
 cone: parent has 0 (default), child has 1, keeping parent value
 
+WARNING Fri Dec  4 14:52:17 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 14:52:52 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 14:53:42 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 14:56:23 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 15:01:19 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 16:03:21 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 16:04:55 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 16:06:05 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
+WARNING Fri Dec  4 16:06:49 2026: Attach conflict when attaching 'open_duck_mini_v3' to 'mjlab scene', policy is 'warning'
+timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
+tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+integrator: parent has 0 (default), child has 3, keeping parent value
+cone: parent has 0 (default), child has 1, keeping parent value
+
