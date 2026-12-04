@@ -10,6 +10,7 @@ import torch
 from mjlab.rl import MjlabOnPolicyRunner
 
 from .diagnostics import DiagnosticVecEnv
+from .adaptive_action import nominal_raw_action
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
@@ -37,7 +38,7 @@ class PlayPolicy:
     @torch.no_grad()
     def __call__(self, obs):
         if self.mode == "model_based":
-            return obs["policy"].new_zeros((obs["policy"].shape[0], ACTION_DIM))
+            return nominal_raw_action(obs["policy"])
         return self.actor(obs, stochastic_output=False)
 
 

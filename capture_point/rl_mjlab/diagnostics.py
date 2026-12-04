@@ -15,13 +15,14 @@ from mjlab.rl import RslRlVecEnvWrapper
 
 from .adaptive_action import (
     ACTION_DIM, CP_GAIN_NOMINAL, CP_GAIN_MIN, CP_GAIN_MAX,
-    SWING_HEIGHT_NOMINAL, SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, map_parameters,
+    SWING_HEIGHT_NOMINAL, SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, map_parameters, bound_action,
 )
 
 
 ACTION_NAMES = ("kx", "ky", "h")
 AXIS_NAMES = ("x", "y")
 BOUND_TOL = 1e-6
+TANH_SAT_THRESHOLD = 0.99
 CORRECTION_TOL = 1e-8
 
 
@@ -38,7 +39,7 @@ class RolloutDiagnostics:
         self.samples = []
 
     @torch.no_grad()
-    def record(self, mean, std, raw_action, output):
+    def record(self, mean, std, raw_action, output, gain_delta):
         if raw_action.ndim != 2 or raw_action.shape[1] != ACTION_DIM:
             raise ValueError(f"Invalid raw action shape: {raw_action.shape}")
         if mean.shape != raw_action.shape:
@@ -52,6 +53,7 @@ class RolloutDiagnostics:
             "std": std.detach().clone(),
             "raw": raw_action.detach().clone(),
             "gain": output.cp_gain.detach().clone(),
+            "gain_delta": gain_delta.detach().clone(),
             "height": output.swing_height.detach().clone(),
             "swing_started": output.swing_started.detach().clone(),
             "allowed": output.cp_adjust_allowed.detach().clone(),
@@ -85,6 +87,9 @@ class RolloutDiagnostics:
     def compute_metrics(data, step_limit):
         mean, std, raw = data["mean"], data["std"], data["raw"]
         gain, height = data["gain"], data["height"]
+        gain_delta = data["gain_delta"]
+        bounded = bound_action(raw)
+        bounded_mean = bound_action(mean)
         swing = data["swing_started"].bool()
         allowed = data["allowed"].bool()
         limited, deadzone, landing = data["limited"], data["deadzone"], data["landing"]
@@ -111,21 +116,25 @@ class RolloutDiagnostics:
             metrics[f"Actor/std_{name}"] = sigma.mean()
             # Dispersion of the deterministic mean across states, not Gaussian STD.
             metrics[f"Actor/std_mean_action_{name}"] = mu.std(unbiased=False)
-            metrics[f"Actor/mean_upper_bound_ratio_{name}"] = average(mu >= 1.0)
-            metrics[f"Actor/mean_lower_bound_ratio_{name}"] = average(mu <= -1.0)
+            metrics[f"Actor/mean_tanh_upper_sat_ratio_{name}"] = average(bounded_mean[:, i] >= TANH_SAT_THRESHOLD)
+            metrics[f"Actor/mean_tanh_lower_sat_ratio_{name}"] = average(bounded_mean[:, i] <= -TANH_SAT_THRESHOLD)
             moments("Action", f"raw_{name}", a)
-            metrics[f"Adaptive/clip_ratio_{name}"] = average(a.abs() > 1.0)
-        metrics["Adaptive/clip_ratio_any"] = average((raw.abs() > 1.0).any(dim=1))
+            moments("Action", f"bounded_{name}", bounded[:, i])
+            metrics[f"Adaptive/tanh_saturation_ratio_{name}"] = average(bounded[:, i].abs() >= TANH_SAT_THRESHOLD)
+        metrics["Adaptive/tanh_saturation_ratio_any"] = average((bounded.abs() >= TANH_SAT_THRESHOLD).any(dim=1))
         # h is ignored outside SSP entry. Also report statistics for decisions
         # that actually selected the next swing height.
         metrics["Actor/mean_action_h_at_swing_start"] = conditional_average(mean[:, 2], swing)
-        metrics["Actor/mean_upper_bound_ratio_h_at_swing_start"] = conditional_average(mean[:, 2] >= 1.0, swing)
-        metrics["Actor/mean_lower_bound_ratio_h_at_swing_start"] = conditional_average(mean[:, 2] <= -1.0, swing)
-        metrics["Adaptive/clip_ratio_h_at_swing_start"] = conditional_average(raw[:, 2].abs() > 1.0, swing)
+        metrics["Actor/mean_tanh_upper_sat_ratio_h_at_swing_start"] = conditional_average(bounded_mean[:, 2] >= TANH_SAT_THRESHOLD, swing)
+        metrics["Actor/mean_tanh_lower_sat_ratio_h_at_swing_start"] = conditional_average(bounded_mean[:, 2] <= -TANH_SAT_THRESHOLD, swing)
+        metrics["Adaptive/tanh_saturation_ratio_h_at_swing_start"] = conditional_average(bounded[:, 2].abs() >= TANH_SAT_THRESHOLD, swing)
+        metrics["Adaptive/mean_gain_rate_l2"] = average(gain_delta.square().sum(dim=1))
 
         for i, axis in enumerate(AXIS_NAMES):
             g = gain[:, i]
             moments("Adaptive", f"gain_{axis}", g)
+            metrics[f"Adaptive/mean_abs_gain_delta_{axis}"] = average(gain_delta[:, i].abs())
+            metrics[f"Adaptive/rms_gain_delta_{axis}"] = average(gain_delta[:, i].square()).sqrt()
             metrics[f"Adaptive/gain_lower_bound_ratio_{axis}"] = average(g <= CP_GAIN_MIN[i] + BOUND_TOL)
             metrics[f"Adaptive/gain_upper_bound_ratio_{axis}"] = average(g >= CP_GAIN_MAX[i] - BOUND_TOL)
             # Only count CP calculations on ticks where the landing update is allowed.
@@ -152,7 +161,8 @@ TRACE_FIELDS = (
     "action_mean_kx", "action_mean_ky", "action_mean_h",
     "requested_action_kx", "requested_action_ky", "requested_action_h",
     "requested_gain_x", "requested_gain_y", "requested_height_m",
-    "gain_x", "gain_y", "swing_height_m", "swing_started",
+    "gain_x", "gain_y", "gain_delta_x", "gain_delta_y", "gain_rate_l2",
+    "swing_height_m", "swing_started",
     "cp_adjust_allowed", "cp_raw_x_m", "cp_raw_y_m",
     "cp_deadzone_x_m", "cp_deadzone_y_m", "cp_limited_x_m", "cp_limited_y_m",
     "cp_landing_offset_x_m", "cp_landing_offset_y_m",
@@ -180,19 +190,20 @@ class EvaluationTrace:
         self.file.flush()
 
     @torch.no_grad()
-    def record(self, action, output, reward, dones, extras):
+    def record(self, action, output, reward, dones, extras, gain_delta):
         if action.shape != (1, ACTION_DIM):
             raise ValueError("Evaluation trace requires exactly one environment")
-        requested = action.clamp(-1.0, 1.0)
+        requested = bound_action(action)
         gain_request, height_request = map_parameters(requested)
         time_outs = extras.get("time_outs")
         if time_outs is None:
             time_outs = torch.zeros_like(dones)
         # Deterministic PlayPolicy output equals Gaussian mean; model_based
-        # mode instead records the constant zero action (no Actor involved).
+        # mode records a constant raw action for nominal parameters (no Actor).
         row = torch.cat((
             output.cp_time[0:1], action[0], requested[0], gain_request[0],
-            height_request[0:1], output.cp_gain[0], output.swing_height[0:1],
+            height_request[0:1], output.cp_gain[0], gain_delta[0],
+            gain_delta[0].square().sum().reshape(1), output.swing_height[0:1],
             output.swing_started[0:1].float(), output.cp_adjust_allowed[0:1].float(),
             output.cp_raw[0], output.cp_deadzone[0], output.cp_limited[0],
             output.cp_landing_offset[0], output.dcm_error[0], output.valid[0:1].float(),
@@ -252,11 +263,11 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
         print(f"Evaluation plot: {path}")
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
-    fig.suptitle(f"{mode}: deterministic actions (before/after clipping)")
+    fig.suptitle(f"{mode}: deterministic actions (before/after tanh)")
     for ax, name in zip(axes, ACTION_NAMES):
-        ax.plot(t, data[f"action_mean_{name}"], label="Actor mean / zero baseline")
-        ax.plot(t, data[f"requested_action_{name}"], "--", label="Clipped action")
-        ax.axhline(1.0, color="0.4", ls=":", label="Action bounds")
+        ax.plot(t, data[f"action_mean_{name}"], label="Actor mean / fixed baseline raw action")
+        ax.plot(t, data[f"requested_action_{name}"], "--", label="Tanh action")
+        ax.axhline(1.0, color="0.4", ls=":", label="Tanh bounds")
         ax.axhline(-1.0, color="0.4", ls=":")
         ax.set_ylabel(f"a_{name}")
     finish(fig, axes, "actor_outputs.png")
@@ -281,6 +292,15 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
                 1000.0 * SWING_HEIGHT_MAX + height_pad_mm)
     finish(fig, axes, "adaptive_parameters.png")
 
+    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+    fig.suptitle(f"{mode}: applied CP gain change per control tick")
+    for i, axis in enumerate(AXIS_NAMES):
+        axes[i].plot(t, data[f"gain_delta_{axis}"], label=f"Delta K_{axis}")
+        axes[i].set_ylabel(f"Delta K_{axis}")
+    axes[2].plot(t, data["gain_rate_l2"], label="Gain rate L2")
+    axes[2].set_ylabel("Squared gain change")
+    finish(fig, axes, "gain_rate.png")
+
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
     fig.suptitle(f"{mode}: Capture Point correction")
     for ax, axis in zip(axes, AXIS_NAMES):
@@ -301,7 +321,7 @@ class DiagnosticVecEnv(RslRlVecEnvWrapper):
 
     def __init__(self, env, clip_actions=None):
         if clip_actions is not None:
-            raise ValueError("Diagnostics require raw actions; clipping belongs in AdaptiveAction")
+            raise ValueError("Diagnostics require raw actions; tanh belongs in AdaptiveAction")
         self.actor = None
         self.rollout_diagnostics = None
         self.evaluation_trace = None
@@ -326,16 +346,23 @@ class DiagnosticVecEnv(RslRlVecEnvWrapper):
         if self.rollout_diagnostics is not None:
             mean = self.actor.output_mean.detach()
             std = self.actor.output_std.detach()
+        enabled = self.rollout_diagnostics is not None or self.evaluation_trace is not None
+        if enabled:
+            term = self.unwrapped.action_manager.get_term("adaptive_action")
+            # Read prior applied gains before stepping. Auto-reset may clear
+            # term histories, but WalkOutput retains the executed transition.
+            previous_gain = term.current_gain.detach().clone()
         result = super().step(actions)
         if self.rollout_diagnostics is not None or self.evaluation_trace is not None:
             output = self.unwrapped.model_based_manager.output
             if output is None:
                 raise RuntimeError("Missing executed Model-Based output")
+            gain_delta = output.cp_gain - previous_gain
             if self.rollout_diagnostics is not None:
-                self.rollout_diagnostics.record(mean, std, actions, output)
+                self.rollout_diagnostics.record(mean, std, actions, output, gain_delta)
             else:
                 _, reward, dones, extras = result
-                self.evaluation_trace.record(actions, output, reward, dones, extras)
+                self.evaluation_trace.record(actions, output, reward, dones, extras, gain_delta)
         return result
 
     def finish_diagnostics(self):

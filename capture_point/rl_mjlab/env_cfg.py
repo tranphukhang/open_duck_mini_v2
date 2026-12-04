@@ -23,7 +23,7 @@ from .observations import (
     velocity_command, gait_phase, previous_applied_action,
     gait_reference_contact, foot_contact, foot_air_time,
 )
-from .rewards import tracking_lin_vel, ang_vel_xy, ang_vel_z, joint_torques_l2, action_rate_l2
+from .rewards import tracking_lin_vel, ang_vel_xy, ang_vel_z, joint_torques_l2, gain_rate_l2
 from .terminations import invalid_model_based
 
 
@@ -54,7 +54,7 @@ REWARD_WEIGHTS = {
     "ang_vel_xy": -0.05,
     "ang_vel_z": -0.05,
     "joint_torques_l2": -0.0005,
-    "action_rate_l2": -0.002,
+    "gain_rate_l2": -0.002,
     "termination": -10.0,
 }
 
@@ -131,8 +131,8 @@ def get_command_cfg():
 
 
 def get_action_cfg():
-    # Gaussian samples are clipped inside AdaptiveAction, not in the PPO
-    # distribution or wrapper, preserving the log-probability of raw samples.
+    # Gaussian samples are squashed by tanh inside AdaptiveAction.
+    # PPO and its wrapper retain raw samples for consistent log-probabilities.
     return AdaptiveActionCfg(entity_name=ROBOT_NAME, clip=None)
 
 
@@ -193,7 +193,7 @@ def get_reward_cfg():
         "ang_vel_xy": (ang_vel_xy, {}),
         "ang_vel_z": (ang_vel_z, {}),
         "joint_torques_l2": (joint_torques_l2, {}),
-        "action_rate_l2": (action_rate_l2, {}),
+        "gain_rate_l2": (gain_rate_l2, {}),
         "termination": (mdp.is_terminated, {}),
     }
     return {

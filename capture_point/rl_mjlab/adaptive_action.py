@@ -21,39 +21,41 @@ SWING_HEIGHT_MIN = 0.005
 SWING_HEIGHT_MAX = 0.020
 
 
+def bound_action(raw_action: torch.Tensor) -> torch.Tensor:
+    """Environment-side squash; PPO still samples and scores raw Gaussian u."""
+    return torch.tanh(raw_action)
+
+
 def map_parameters(action: torch.Tensor):
-    """Map normalized actions to Kx, Ky and requested height (m)."""
+    """Affine mapping from already bounded action (B,3); no second tanh."""
     if action.ndim != 2 or action.shape[1] != ACTION_DIM:
         raise ValueError("Expected action shape (B,3)")
-    a = action.clamp(-1.0, 1.0)
-    k = a[:, :2]
-    nominal = k.new_tensor(CP_GAIN_NOMINAL)
-    lower = k.new_tensor(CP_GAIN_MIN)
-    upper = k.new_tensor(CP_GAIN_MAX)
-    gain = nominal + torch.where(k >= 0.0, upper - nominal, nominal - lower) * k
-    ah = a[:, 2]
-    h = SWING_HEIGHT_NOMINAL + torch.where(
-        ah >= 0.0,
-        ah.new_tensor(SWING_HEIGHT_MAX - SWING_HEIGHT_NOMINAL),
-        ah.new_tensor(SWING_HEIGHT_NOMINAL - SWING_HEIGHT_MIN),
-    ) * ah
-    return gain, h
+    lower = action.new_tensor(CP_GAIN_MIN)
+    upper = action.new_tensor(CP_GAIN_MAX)
+    gain = lower + 0.5 * (action[:, :2] + 1.0) * (upper - lower)
+    height = SWING_HEIGHT_MIN + 0.5 * (action[:, 2] + 1.0) * (
+        SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
+    )
+    return gain, height
 
 
 def normalize_parameters(gain: torch.Tensor, height: torch.Tensor):
-    """Inverse mapping for parameters actually used by Model-Based."""
-    nominal = gain.new_tensor(CP_GAIN_NOMINAL)
+    """Inverse affine mapping: actual parameters -> bounded action."""
     lower = gain.new_tensor(CP_GAIN_MIN)
     upper = gain.new_tensor(CP_GAIN_MAX)
-    dk = gain - nominal
-    ak = dk / torch.where(dk >= 0.0, upper - nominal, nominal - lower)
-    dh = height - SWING_HEIGHT_NOMINAL
-    ah = dh / torch.where(
-        dh >= 0.0,
-        dh.new_tensor(SWING_HEIGHT_MAX - SWING_HEIGHT_NOMINAL),
-        dh.new_tensor(SWING_HEIGHT_NOMINAL - SWING_HEIGHT_MIN),
-    )
+    ak = 2.0 * (gain - lower) / (upper - lower) - 1.0
+    ah = 2.0 * (height - SWING_HEIGHT_MIN) / (
+        SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
+    ) - 1.0
     return torch.cat((ak, ah[:, None]), dim=1).clamp(-1.0, 1.0)
+
+
+def nominal_raw_action(reference: torch.Tensor) -> torch.Tensor:
+    """Raw constant for the automatic Model-Based evaluation baseline."""
+    batch = reference.shape[0]
+    gain = reference.new_tensor(CP_GAIN_NOMINAL).expand(batch, 2)
+    height = reference.new_full((batch,), SWING_HEIGHT_NOMINAL)
+    return torch.atanh(normalize_parameters(gain, height))
 
 
 @dataclass(kw_only=True)
@@ -86,9 +88,12 @@ class AdaptiveAction(ActionTerm):
         self._requested_action = torch.zeros_like(self._raw_action)
         self._applied_action = torch.zeros_like(self._raw_action)
         self._previous_applied_action = torch.zeros_like(self._raw_action)
+        self._current_gain = self._raw_action.new_zeros((self.num_envs, 2))
+        self._previous_gain = torch.zeros_like(self._current_gain)
         self._q_cmd = torch.zeros(
             (self.num_envs, len(JOINT_NAMES)), dtype=torch.float32, device=self.device,
         )
+        self.reset()
 
     @property
     def action_dim(self):
@@ -111,6 +116,14 @@ class AdaptiveAction(ActionTerm):
         return self._previous_applied_action
 
     @property
+    def current_gain(self):
+        return self._current_gain
+
+    @property
+    def previous_gain(self):
+        return self._previous_gain
+
+    @property
     def q_cmd(self):
         return self._q_cmd
 
@@ -126,19 +139,21 @@ class AdaptiveAction(ActionTerm):
             raise FloatingPointError("PPO action contains NaN/Inf")
         manager = self._env.model_based_manager
         self._raw_action.copy_(actions)
-        self._requested_action.copy_(actions.clamp(-1.0, 1.0))
+        self._requested_action.copy_(bound_action(actions))
         self._previous_applied_action.copy_(self._applied_action)
+
+        self._previous_gain.copy_(self._current_gain)
 
         if self._env.manual_commands:
             # Legacy Model-Based tests use their own WalkConfig, including
             # custom fixed gains. The manual API always sends zero actions.
             output = manager.step_prepared()
-            self._applied_action.zero_()
         else:
             gain, height = map_parameters(self._requested_action)
             output = manager.step_prepared(cp_gain=gain, swing_height=height)
-            # Height may have been held rather than updated by the scheduler.
-            self._applied_action.copy_(normalize_parameters(output.cp_gain, output.swing_height))
+        # Store actual parameters, including the height held by the scheduler.
+        self._current_gain.copy_(output.cp_gain)
+        self._applied_action.copy_(normalize_parameters(output.cp_gain, output.swing_height))
 
         # Pass the compensated and clipped MB command directly to actuators.
         self._q_cmd.copy_(output.q_cmd)
@@ -151,7 +166,16 @@ class AdaptiveAction(ActionTerm):
     def reset(self, env_ids=None):
         ids = slice(None) if env_ids is None else env_ids
         self._raw_action[ids] = 0.0
-        self._requested_action[ids] = 0.0
-        self._applied_action[ids] = 0.0
-        self._previous_applied_action[ids] = 0.0
+        # Reset history to the physical parameters held by WalkController.
+        # This avoids cross-episode differences and false zero/midpoint history.
+        cfg = self._env.model_based_manager.config
+        gain = self._current_gain.new_tensor(cfg.step_gain)
+        self._current_gain[ids] = gain
+        self._previous_gain[ids] = gain
+        selected_gain = self._current_gain[ids]
+        height = selected_gain.new_full((selected_gain.shape[0],), cfg.swing_height)
+        normalized = normalize_parameters(selected_gain, height)
+        self._requested_action[ids] = normalized
+        self._applied_action[ids] = normalized
+        self._previous_applied_action[ids] = normalized
         self._q_cmd[ids] = 0.0

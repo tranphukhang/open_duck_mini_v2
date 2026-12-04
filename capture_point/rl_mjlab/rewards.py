@@ -35,7 +35,7 @@ def joint_torques_l2(env: ModelBasedEnv) -> torch.Tensor:
     return robot.data.qfrc_actuator[:, ids].square().sum(dim=-1)
 
 
-def action_rate_l2(env: ModelBasedEnv) -> torch.Tensor:
-    # Raw Gaussian samples before AdaptiveAction clipping and height latching.
-    # Requires wrapper clip_actions=None (as in agent_cfg.py).
-    return (env.action_manager.action - env.action_manager.prev_action).square().sum(dim=-1)
+def gain_rate_l2(env: ModelBasedEnv) -> torch.Tensor:
+    """Squared change of physical CP gains per control tick (not divided by dt)."""
+    term = env.action_manager.get_term("adaptive_action")
+    return (term.current_gain - term.previous_gain).square().sum(dim=-1)
