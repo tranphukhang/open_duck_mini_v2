@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import math
 from typing import TYPE_CHECKING
+
 import mujoco
 import torch
+
 from ..model_based.walk_controller import WalkConfig, WalkController, WalkOutput
 from .robot_cfg import ROBOT_XML, JOINT_NAMES
 from .state_adapter import StateAdapter
@@ -13,7 +15,7 @@ if TYPE_CHECKING:
 
 
 class ModelBasedManager:
-    """Own the nominal controller and its cached output for MJLab."""
+    """Own a two-stage, batched Model-Based controller for MJLab."""
 
     def __init__(self, env: ManagerBasedRlEnv, config: WalkConfig | None = None):
         self.env = env
@@ -25,11 +27,15 @@ class ModelBasedManager:
         self.adapter = StateAdapter(env)
         self.nominal_model = mujoco.MjModel.from_xml_path(str(ROBOT_XML))
         self.controller = WalkController(
-            model=self.nominal_model, num_envs=self.num_envs, config=self.config, device=self.device,
+            model=self.nominal_model, num_envs=self.num_envs,
+            config=self.config, device=self.device,
         )
-        self.q_mb = torch.zeros((self.num_envs, len(JOINT_NAMES)), dtype=torch.float32, device=self.device)
+        self.q_mb = torch.zeros(
+            (self.num_envs, len(JOINT_NAMES)), dtype=torch.float32, device=self.device,
+        )
         self.output: WalkOutput | None = None
         self.initialized = False
+        self.prepared = False
 
     @torch.no_grad()
     def reset(self, env_ids=None):
@@ -37,17 +43,28 @@ class ModelBasedManager:
         if env_ids is None:
             self.controller.reset_from_state(state)
             self.initialized = True
+            self.output = None
         else:
-            if not self.initialized:
-                raise RuntimeError("Full reset required before partial reset.")
+            if not self.initialized or self.prepared:
+                raise RuntimeError("Partial reset requires an initialized, finished tick")
             self.controller.reset_from_state(state, env_ids=env_ids)
+            # Keep the last executed output for transition diagnostics.
+            # Observations read the controller's live per-env reset state.
         self.q_mb.copy_(self.controller.last_q_cmd)
-        self.output = None
+        self.prepared = False
 
     @torch.no_grad()
-    def step(self, velocity_command):
-        if not self.initialized:
-            raise RuntimeError("Call reset() before step().")
-        self.output = self.controller.step_from_state(self.adapter.read_ground_truth(), velocity_command)
+    def prepare(self, velocity_command):
+        if not self.initialized or self.prepared:
+            raise RuntimeError("Invalid Model-Based preparation state")
+        self.controller.prepare_from_state(self.adapter.read_ground_truth(), velocity_command)
+        self.prepared = True
+
+    @torch.no_grad()
+    def step_prepared(self, *, cp_gain=None, swing_height=None):
+        if not self.prepared:
+            raise RuntimeError("Call prepare() before step_prepared()")
+        self.output = self.controller.step_prepared(cp_gain=cp_gain, swing_height=swing_height)
         self.q_mb.copy_(self.output.q_cmd)
+        self.prepared = False
         return self.output

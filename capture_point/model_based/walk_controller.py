@@ -49,7 +49,7 @@ class WalkConfig:
     # CP landing correction and ZMP/LIPM-MPC; no direct MPC state feedback.
     step_gain: tuple[float, float] = (0.3, 0.3)
     step_deadzone: tuple[float, float] = (0.005, 0.005)  # m, after CP gain
-    step_limit: tuple[float, float] = (0.05, 0.05)
+    step_limit: tuple[float, float] = (0.10, 0.10)
     min_step_width: float = 0.12
     zmp_offset_x: float = 0.005
     zmp_offset_y_out: float = 0.007
@@ -121,6 +121,11 @@ class WalkOutput:
     cp_limited: torch.Tensor        # (B,2), after saturation
     cp_landing_offset: torch.Tensor # (B,2), stored landing minus nominal
     cp_adjust_allowed: torch.Tensor # (B,), landing update permitted this tick
+
+    # Adaptive parameters used by this command. No joint-space residual.
+    cp_gain: torch.Tensor          # (B,2)
+    swing_height: torch.Tensor     # (B,), latched amplitude in m
+    swing_started: torch.Tensor    # (B,), planned DSP -> SSP transition
 
 
 class WalkController:
@@ -200,6 +205,16 @@ class WalkController:
         self._pending_initial: set[int] = set()
         self._initial_ids: torch.Tensor | None = None
         self._warm_ids: torch.Tensor | None = None
+
+        # Two-stage tick: prepare the planning frame and observation at t_k,
+        # then apply the policy's parameters before CP/MPC/Swing/IK.
+        self._prepared_tick = None
+        self.com_position_error = torch.zeros(self.n, 2, device=self.device)
+        self.com_velocity_error = torch.zeros_like(self.com_position_error)
+        self.applied_cp_gain = torch.tensor(c.step_gain, dtype=torch.float32,
+                                          device=self.device).expand(self.n, 2).clone()
+        self.applied_swing_height = torch.full((self.n,), c.swing_height,
+                                               dtype=torch.float32, device=self.device)
 
     def set_compensation_mode(self, mode: CompensationMode) -> None:
         """Select one of the three modes without resetting the gait state."""
@@ -326,6 +341,10 @@ class WalkController:
         """
         self._check_state(state, full=True)
         full = env_ids is None
+        if self._prepared_tick is not None and not full:
+            raise RuntimeError("Finish the prepared tick before partial reset")
+        if full:
+            self._prepared_tick = None
         if not full and not self.initialized:
             raise RuntimeError("Initialize the full batch before a partial reset")
         if not full and lipm_height is not None:
@@ -364,6 +383,12 @@ class WalkController:
         com0 = torch.zeros(ids.numel(), 2, 3, device=self.device)
         com0[:, :, 0] = state.com_pos[ids, :2]
         foot_rot0 = self._remove_yaw(ks.site_rot)
+
+        self.applied_cp_gain[ids] = torch.as_tensor(
+            self.cfg.step_gain, dtype=torch.float32, device=self.device)
+        self.applied_swing_height[ids] = self.cfg.swing_height
+        self.com_position_error[ids] = 0.0
+        self.com_velocity_error[ids] = 0.0
 
         if full:
             h = float(h_batch.mean()) if lipm_height is None else float(lipm_height)
@@ -449,19 +474,27 @@ class WalkController:
         return self.step_from_state(self.estimator.update(self._data_list(data)), cmd)
 
     @torch.no_grad()
-    def step_from_state(self, state: GroundTruthState, cmd) -> WalkOutput:
-        """One controller tick using batched tensors; never advances physics.
+    def step_from_state(self, state: GroundTruthState, cmd, *,
+                        cp_gain=None, swing_height=None) -> WalkOutput:
+        """Original one-call interface, with optional adaptive parameters."""
+        self.prepare_from_state(state, cmd)
+        return self.step_prepared(cp_gain=cp_gain, swing_height=swing_height)
 
-        Call exactly once per control interval. The caller owns observation
-        caching and simulation stepping. Returns the same WalkOutput as step.
+    @torch.no_grad()
+    def prepare_from_state(self, state: GroundTruthState, cmd) -> None:
+        """Prepare t_k errors AFTER the original reanchor, BEFORE policy action.
+
+        Does not advance the MPC, IK, scheduler clock or physics. The planner
+        commits the step/reanchor exactly once here. Finish with step_prepared.
         """
         if not self.initialized:
-            raise RuntimeError("Call reset_from_state or reset before step_from_state")
+            raise RuntimeError("Call reset_from_state or reset before prepare_from_state")
+        if self._prepared_tick is not None:
+            raise RuntimeError("A controller tick is already prepared")
         self._check_state(state)
         vel_cmd, cmd_valid = self._command(cmd)
         cfg = self.cfg
         B = self.n
-        b = torch.arange(B, device=self.device)
         t = self.scheduler.t
         # Invalid CUDA command rows hold the previous output and do not
         # inject non-finite commands into the planner. Validity is per env.
@@ -504,10 +537,50 @@ class WalkController:
         _, _, dcm_error = self.capture_point.compute_dcm_error(
             measured_com_plan, measured_vel, self.com_state,
         )
+        self.com_position_error.copy_(measured_com_plan[:, :2] - self.com_state[:, :, 0])
+        self.com_velocity_error.copy_(measured_vel[:, :2] - self.com_state[:, :, 1])
+        self._prepared_tick = (gt, vel_cmd, t, j_now, stance, reanchor_dx, dcm_error)
+
+    @torch.no_grad()
+    def step_prepared(self, *, cp_gain=None, swing_height=None) -> WalkOutput:
+        """Consume the prepared t_k state once; generate command for t_(k+1).
+
+        cp_gain: (2,) or (B,2). swing_height: scalar or (B,).
+        None uses WalkConfig's nominal parameters. Bounds for learned actions
+        live in the RL action adapter, not in the nominal gait algorithm.
+        """
+        if self._prepared_tick is None:
+            raise RuntimeError("Call prepare_from_state before step_prepared")
+        gt, vel_cmd, t, j_now, stance, reanchor_dx, dcm_error = self._prepared_tick
+        cfg = self.cfg
+        B = self.n
+        b = torch.arange(B, device=self.device)
+        gain = torch.as_tensor(cfg.step_gain if cp_gain is None else cp_gain,
+                               dtype=torch.float32, device=self.device)
+        if gain.shape == (2,):
+            gain = gain.expand(B, 2)
+        if gain.shape != (B, 2):
+            raise ValueError(f"cp_gain must be (2,) or ({B},2)")
+        requested_height = torch.as_tensor(
+            cfg.swing_height if swing_height is None else swing_height,
+            dtype=torch.float32, device=self.device)
+        if requested_height.ndim == 0:
+            requested_height = requested_height.expand(B)
+        if requested_height.shape != (B,):
+            raise ValueError(f"swing_height must be scalar or ({B},)")
+        params_valid = (torch.isfinite(gain).all(dim=1) & (gain >= 0).all(dim=1)
+                        & torch.isfinite(requested_height) & (requested_height >= 0))
+        nominal_gain = torch.as_tensor(cfg.step_gain, dtype=torch.float32, device=self.device)
+        gain = torch.where(params_valid[:, None], gain, nominal_gain)
+        requested_height = torch.where(params_valid, requested_height,
+                                        torch.full_like(requested_height, cfg.swing_height))
+        gt = GroundTruthState(gt.com_pos, gt.com_vel, gt.feet_pos,
+                              gt.com_relative_to_feet, gt.valid & params_valid)
+        self.applied_cp_gain.copy_(gain)
 
         # 4. CP correction, only while landing adjustment is still possible.
         correction_raw, correction_dz, correction = (
-            self.capture_point.compute_correction_components(dcm_error)
+            self.capture_point.compute_correction_components(dcm_error, step_gain=self.applied_cp_gain)
         )
         nominal = self.planner.nominal_landing
         stance_y = self.planner.feet_start[b, stance, 1]
@@ -535,8 +608,14 @@ class WalkController:
         stance_next = self.scheduler.stance_feet(j_next)
         _, ss_next = self.scheduler.phase_state(j_next, local_next)
         contact_next = self.scheduler.contact_state(stance_next, ss_next)
+        # Planned transition, not measured contact. The command targets
+        # t_(k+1), so latch before generating the FIRST SSP sample.
+        swing_started = ss_next & (self.contact.all(dim=1) | (j_next != j_now))
+        self.applied_swing_height.copy_(torch.where(
+            swing_started, requested_height, self.applied_swing_height))
         feet_des, contact_next = self.swing.generate(
             footsteps, j_base, j_next, local_next, contact_next,
+            swing_height=self.applied_swing_height,
         )
         com_des = torch.cat((self.com_state[:, :, 0], self.com_z[:, None]), dim=1)
 
@@ -610,6 +689,7 @@ class WalkController:
         self.last_q_cmd = q_cmd.clone()
         self.contact = contact_next.clone()
         self.scheduler.count()  # exactly one time increment per controller tick
+        self._prepared_tick = None
 
         return WalkOutput(
             q_cmd=q_cmd, q_ik=q_ik, delta_q_load=delta_q_load,
@@ -630,4 +710,7 @@ class WalkController:
             cp_limited=correction,
             cp_landing_offset=cp_landing_offset,
             cp_adjust_allowed=adjust,
+            cp_gain=self.applied_cp_gain.clone(),
+            swing_height=self.applied_swing_height.clone(),
+            swing_started=swing_started,
         )
