@@ -23,19 +23,42 @@
             </default>
         </default>
 
-        <!-- STS3215 actuator properties for BAM -->
+        <!-- STS3215 actuator properties for BAM M5 -->
         <default class="sts3215">
             <geom contype="0" conaffinity="0"/>
 
             <!-- Updated by BAM MujocoController -->
             <joint damping="0" frictionloss="0" armature="0"/>
 
-            <!-- Direct output-shaft torque -->
-            <motor gear="1"/>
+            <!--
+                BAM M5 equivalent motor torque limit.
+
+                Motor model: feetech_sts3215_7_4V
+                Friction model: M5
+
+                Vin     = 7.4 V
+                kt      = 1.2717402321162192 Nm/A
+                R       = 2.74580169718352 Ohm
+                max_pwm = 0.97
+
+                Maximum motor torque at zero velocity:
+
+                torque_limit = kt * Vin * max_pwm / R
+                             = 3.324549 Nm
+
+                Additional symmetric torque saturation
+                to limit excessive braking torque.
+
+                Gear = 1 because BAM parameters are
+                identified at the servo output shaft.
+            -->
+            <motor gear="1"
+                   forcelimited="true"
+                   forcerange="-3.324549 3.324549"/>
         </default>
 
         <default class="backlash">
-            <!-- +/- 0.5° of backlash -->
+            <!-- +/- 0.5 deg of backlash -->
             <joint damping="0.01" frictionloss="0" armature="0.01" limited="true"
             range="-0.5 0.5"/>
         </default>
