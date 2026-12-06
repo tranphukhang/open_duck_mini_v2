@@ -1,30 +1,17 @@
-"""RAM-only plotting for the three Open Duck Mini V2 compensation experiments.
+"""RAM-only plotting for Open Duck Mini V6 model-based walking.
 
 Called by run_common.py after each physics interval. Matplotlib is imported
 only when figures are created, after the MuJoCo viewer has closed.
-
 Positions: support-anchored planning coordinates, consistent with run_common.
 DCM: planned CoM + MPC velocity/omega; actual anchored CoM + GT velocity/omega.
-The plotted DCM is not output.dcm_error, which belongs to the previous tick.
 ZMP: predicted LIPM-MPC output and measured foot-ground contact wrench.
 Actual ZMP uses the same support-anchor translation as CoM. No contact or
 insufficient normal force produces NaN (a gap in the figure).
-Contact forces: predicted per-foot and total GRF from the controller, versus
-actual foot-ground forces from the last physics evaluation. All force vectors
-are in {W}/{P} (parallel axes), with order left, right for individual feet.
-Contact moments: predicted and actual at the same predicted IK foot-site
-point, expressed in parallel {W}/{P} axes. Actual moment at the measured
-foot site is also retained.
-Wrench residuals: actual minus predicted at the same IK foot sites, mapped
-by the nominal IK joint axes and anchors to additional compensation torque
-(-J_a.T delta_w) and equivalent angle (alpha/Kp). Diagnostics only, not a
-command or a complete inverse-dynamics residual.
-Support diagnostics (Figure 6, lower panels): measured rectangular geometry
-from rl/run.py with an adjustable outer-edge padding, and the same per-foot
->5 N activation rule; ZMP sums only those active feet.
-Both polygon and ZMP are in World XY, independent of the upper panels' full
-wrench and support-anchor translation. Signed distance follows rl/matlab/plot_zmp_support_margin.m.
-CP diagnostics are recorded at controller time t[k], not the post-physics time.
+Contact forces: actual foot-ground forces from the last physics evaluation.
+Contact moments: about the measured IK foot sites, expressed in world axes.
+Support diagnostics: measured rectangular geometry with an adjustable outer-edge
+padding, and >5 N per-foot activation; ZMP sums only those active feet.
+CP diagnostics are recorded at controller time t[k], not post-physics time.
 No filtering, shifting, CSV export or image saving is performed here.
 """
 from __future__ import annotations
@@ -38,13 +25,6 @@ JOINT_NAMES = (
     "L_hip_yaw", "L_hip_roll", "L_hip_pitch", "L_knee", "L_ankle",
     "R_hip_yaw", "R_hip_roll", "R_hip_pitch", "R_knee", "R_ankle",
 )
-
-CASE_NAMES = {
-    "baseline": "Baseline",
-    "gravity_compensation": "Gravity Compensation",
-    "gravity_wrench_compensation": "Gravity & Wrench Compensation",
-}
-
 
 # Visualization geometry from rl/run.py (not the narrower CWC patch).
 SUPPORT_TOE_X = 0.06433
@@ -70,16 +50,12 @@ class WalkPlotData:
     velocity_ref: np.ndarray         # (T,2), user command, m/s
     velocity_actual: np.ndarray      # (T,2), GT CoM, m/s
     body_rpy: np.ndarray             # (T,3), base roll/pitch/yaw in {W}, rad
-    joint_ref_ik: np.ndarray         # (T,10), before compensation
+    joint_ref_ik: np.ndarray         # (T,10), before joint-limit clipping
     joint_actual: np.ndarray         # (T,10), measured joint angle
     dcm_plan: np.ndarray             # (T,2), m
     dcm_actual: np.ndarray           # (T,2), m
     velocity_plan: np.ndarray        # (T,2), MPC velocity, m/s
     joint_cmd: np.ndarray            # (T,10), final clipped/held command
-    delta_q_load: np.ndarray         # (T,10), theoretical offset before clipping
-    tau_gravity: np.ndarray          # (T,10), used gravity term
-    tau_contact: np.ndarray          # (T,10), external contact torque, NOT negated
-    tau_load: np.ndarray             # (T,10), unscaled tau_g - tau_contact
     tau_actual: np.ndarray           # (T,10), actuator torque at last physics substep, N*m
     contact: np.ndarray              # (T,2), planned support flags
     zmp_plan: np.ndarray             # (T,2), LIPM-MPC ZMP, m
@@ -92,26 +68,13 @@ class WalkPlotData:
     zmp_support_world: np.ndarray    # (T,2), ZMP of active feet only, World XY
     zmp_support_margin: np.ndarray   # (T,), signed Euclidean boundary distance, m
     ground_normal_force: np.ndarray  # (T,), total measured foot-ground Fz, N
-    contact_forces_pred: np.ndarray  # (T,2,3), predicted GRF in {P}, N; L,R
-    contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}/{P}, N; L,R
-    total_force_pred: np.ndarray     # (T,3), predicted total GRF in {P}, N
+    contact_forces_actual: np.ndarray # (T,2,3), actual GRF in {W}, N; L,R
     total_force_actual: np.ndarray   # (T,3), actual total foot-ground GRF, N
-    contact_moments_pred: np.ndarray # (T,2,3), at predicted IK sites in {P}, N*m
-    contact_moments_actual: np.ndarray # (T,2,3), shifted to same predicted IK sites, N*m
-    contact_moments_actual_own_site: np.ndarray # (T,2,3), at measured sites, N*m
-    contact_moment_sites_pred: np.ndarray # (T,2,3), predicted IK sites in {P}, m
-    contact_moment_sites_actual: np.ndarray # (T,2,3), measured sites in {P}, m
-    delta_tau_force: np.ndarray       # (T,10), extra compensation from force error, N*m
-    delta_tau_moment: np.ndarray      # (T,10), extra compensation from moment error, N*m
-    delta_tau_residual: np.ndarray    # (T,10), sum of the two, unscaled N*m
-    delta_q_force: np.ndarray         # (T,10), alpha/Kp * delta_tau_force, rad
-    delta_q_moment: np.ndarray        # (T,10), alpha/Kp * delta_tau_moment, rad
-    delta_q_residual: np.ndarray      # (T,10), total equivalent offset, rad
+    contact_moments_actual: np.ndarray # (T,2,3), about measured sites, world axes, N*m
     friction_limit_actual: np.ndarray # (T,2), sum of mu_j * normal_force_j, N
     contact_friction_ratio_max: np.ndarray # (T,2), max local cone utilization, NaN unloaded
     contact_slip_speed_max: np.ndarray # (T,2), max loaded point tangent speed, m/s
     valid: np.ndarray                # (T,), controller validity flag
-    compensation_mode: np.ndarray    # (T,), mode for each recorded sample
     cp_time: np.ndarray              # (T,), controller time before physics, s
     cp_raw: np.ndarray               # (T,2), after CP gain, m
     cp_deadzone: np.ndarray          # (T,2), after dead zone, m
@@ -129,8 +92,7 @@ class WalkPlotter:
             raise ValueError("env_index outside controller batch")
         self.controller = controller
         self.env_index = int(env_index)
-        mode = controller.compensation_mode
-        self.case_name = str(case_name if case_name is not None else CASE_NAMES[mode])
+        self.case_name = str(case_name if case_name is not None else "V6 - BAM M5")
         model = controller.model
         # Read the named floating-base joint, not a hard-coded qpos index.
         # Its quaternion [w,x,y,z] describes base_link relative to world.
@@ -158,7 +120,7 @@ class WalkPlotter:
                 gear = float(model.actuator_gear[aid, 0])
                 self.torque_limits[j] = np.sort(gear * force_range)
 
-        # Names match xmls/scene_flat_terrian_v5.xml and open_duck_mini_v5.xml.
+        # Names match the V6 scene and robot XML.
         # The contact calculation is for the current horizontal floor model.
         self.floor_geom_id = int(model.geom("floor").id)
         foot_ids = tuple(
@@ -170,21 +132,9 @@ class WalkPlotter:
         if self.floor_geom_id < 0 or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2:
             raise ValueError("Expected floor and two named foot collision geoms")
         self.zmp_min_normal_force = 0.05  # N; ignore near-zero denominator
-        # Figure 10: current MJCF has dynamically generated, isotropic
-        # elliptic contacts, condim=3, and a horizontal stationary floor.
-        # Nominal predicted cone uses geom priority / default max mixing.
-        # Actual cone uses contact.friction from the solver, not this estimate.
+        # Actual cone uses contact.friction from the solver.
         self.friction_min_point_load = 0.05  # N; exclude unloaded points in ratios/speed
         self.slip_speed_reference = 0.01    # m/s, diagnostic reference only
-        floor_priority = int(model.geom_priority[self.floor_geom_id])
-        floor_mu = float(model.geom_friction[self.floor_geom_id, 0])
-        mu = []
-        for gid in foot_ids:
-            priority = int(model.geom_priority[gid])
-            foot_mu = float(model.geom_friction[gid, 0])
-            mu.append(foot_mu if priority > floor_priority else
-                      floor_mu if priority < floor_priority else max(floor_mu, foot_mu))
-        self.friction_mu_pred = np.asarray(mu, dtype=np.float64)
 
         self.lipm_height = float(controller.lipm_height)
         self.omega = float(controller.capture_point.omega)
@@ -261,7 +211,7 @@ class WalkPlotter:
         local_ratio = np.full(2, np.nan, dtype=np.float64)
         slip_speed = np.full(2, np.nan, dtype=np.float64)
         if friction_diagnostics and mujoco.mj_isPyramidal(model):
-            raise ValueError("Figure 10 requires the current elliptic contact cone")
+            raise ValueError("Friction diagnostics require elliptic contact cone")
         for cid in range(data.ncon):
             c = data.contact[cid]
             g1, g2 = int(c.geom1), int(c.geom2)
@@ -289,15 +239,15 @@ class WalkPlotter:
                 )
             if friction_diagnostics:
                 if int(c.dim) != 3:
-                    raise ValueError("Figure 10 requires condim=3 foot-floor contacts")
+                    raise ValueError("Friction diagnostics require condim=3 foot-floor contacts")
                 mu1, mu2 = np.asarray(c.friction[:2], dtype=np.float64)
                 if not (np.isfinite([mu1, mu2]).all() and mu1 > 0.0 and
                         np.isclose(mu1, mu2, rtol=1e-6, atol=1e-9)):
-                    raise ValueError("Figure 10 requires positive isotropic sliding friction")
+                    raise ValueError("Friction diagnostics require positive isotropic sliding friction")
                 # In MuJoCo contact coordinates, wrench[0] is normal force.
                 # For a flat floor, its magnitude equals the upward load.
                 if not np.allclose(sign * R_wc[:, 0], [0., 0., 1.], atol=1e-6):
-                    raise ValueError("Figure 10 requires upward floor reaction normals")
+                    raise ValueError("Friction diagnostics require upward floor reaction normals")
                 fn = max(float(wrench[0]), 0.0)
                 limits[foot_index] += mu1 * fn
                 if fn >= self.friction_min_point_load:
@@ -326,8 +276,6 @@ class WalkPlotter:
         return result
 
     def _measure_zmp_world(self, data):
-        # Compatibility with the previous private helper; record() uses the
-        # combined measurement once, avoiding a duplicate contact loop.
         zmp, fz, valid, _ = self._measure_contact_world(data)
         return zmp, fz, valid
 
@@ -389,7 +337,7 @@ class WalkPlotter:
         """Same per-foot activation, footprint and ZMP convention as RL.
 
         All inputs refer to the last physics evaluation. The summed moment
-        is about (0,0,floor_z). Figure 6 upper panels remain independent of this filter.
+        is about (0,0,floor_z). Upper ZMP panels remain independent of this filter.
         SSP: one rectangle; DSP: convex hull of both rectangles.
         """
         active = foot_forces[:, 2] > SUPPORT_NORMAL_FORCE_THRESHOLD_N
@@ -458,21 +406,6 @@ class WalkPlotter:
                 sample["support_polygon_xy"][:count].copy(),
                 sample["zmp_support_world"].copy())
 
-    @staticmethod
-    def _wrench_residual_components(axes, anchors, sites, joint_to_foot,
-                                    delta_force, delta_moment):
-        """Negative external generalized torque from the wrench error.
-
-        All vectors are in the same planning axes. Moments refer to sites.
-        This is the NumPy equivalent of LoadCompensation.compute_contact_torques
-        with the compensation sign, split into force and moment terms.
-        """
-        idx = np.asarray(joint_to_foot, dtype=int)
-        lever = sites[idx] - anchors
-        tau_f = -np.sum(axes * np.cross(lever, delta_force[idx]), axis=-1)
-        tau_m = -np.sum(axes * delta_moment[idx], axis=-1)
-        return tau_f, tau_m
-
     def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
         """Record one sample after physics, using the immediately preceding output."""
         ds = list(data) if isinstance(data, (tuple, list)) else [data]
@@ -522,38 +455,6 @@ class WalkPlotter:
         support_active, support_polygon, support_count, support_zmp, support_margin = (
             self._support_from_wrench(d, foot_forces, foot_moments_own, foot_sites_world))
 
-        # Same horizontal support-anchor translation as the ZMP comparison.
-        # The current planning frame has world-parallel axes and no z shift.
-        # Transport the actual wrench from measured E to predicted IK E:
-        # M_pred_site = M_measured_site + (p_measured - p_pred) x f_actual.
-        sites_pred = self._float_array(output.contact_moment_sites_pred[i])
-        sites_actual = foot_sites_world + np.array([*anchor_xy, 0.0])
-        foot_moments_common = foot_moments_own + np.cross(
-            sites_actual - sites_pred, foot_forces
-        )
-
-        # Use exactly the IK state retained by the immediately preceding
-        # controller.step(), not measured joint geometry or a new IK solve.
-        ks = self.controller.ik_ks
-        comp = self.controller.load_comp
-        force_pred = self._float_array(output.contact_forces_pred[i])
-        moment_pred = self._float_array(output.contact_moments_pred[i])
-        delta_force = foot_forces - force_pred
-        delta_moment = foot_moments_common - moment_pred
-        tau_f, tau_m = self._wrench_residual_components(
-            self._float_array(ks.axis[i]), self._float_array(ks.anchor[i]),
-            sites_pred, self._to_numpy(comp.joint_to_foot), delta_force, delta_moment,
-        )
-        tau_residual = tau_f + tau_m
-        # Read the actual compensation parameters, not hard-coded nominal values.
-        angle_gain = float(comp.params.load) / float(comp.params.servo_kp)
-        q_f = angle_gain * tau_f
-        q_m = angle_gain * tau_m
-        q_residual = angle_gain * tau_residual
-
-        # q_cmd is the actual command delivered by the runner; q_ik is the
-        # uncompensated target. Theoretical delta_q may differ from q_cmd-q_ik
-        # because the controller applies joint limits or holds the last command.
         sample = {
             "time": float(d.time),
             "com_plan": com_plan,
@@ -567,10 +468,6 @@ class WalkPlotter:
             "dcm_actual": dcm_actual,
             "velocity_plan": vel_plan,
             "joint_cmd": self._float_array(output.q_cmd[i]),
-            "delta_q_load": self._float_array(output.delta_q_load[i]),
-            "tau_gravity": self._float_array(output.tau_gravity[i]),
-            "tau_contact": self._float_array(output.tau_contact[i]),
-            "tau_load": self._float_array(output.tau_load[i]),
             # Actuator torque computed in the last mj_step, not net joint load.
             "tau_actual": self._float_array(d.qfrc_actuator[self.dof_addresses]),
             "contact": self._to_numpy(output.contact[i]).astype(bool),
@@ -584,26 +481,13 @@ class WalkPlotter:
             "zmp_support_world": support_zmp,
             "zmp_support_margin": support_margin,
             "ground_normal_force": ground_fz,
-            "contact_forces_pred": force_pred,
             "contact_forces_actual": foot_forces,
-            "total_force_pred": self._float_array(output.total_force_pred[i]),
             "total_force_actual": foot_forces.sum(axis=0),
-            "contact_moments_pred": moment_pred,
-            "contact_moments_actual": foot_moments_common,
-            "contact_moments_actual_own_site": foot_moments_own,
-            "contact_moment_sites_pred": sites_pred,
-            "contact_moment_sites_actual": sites_actual,
-            "delta_tau_force": tau_f,
-            "delta_tau_moment": tau_m,
-            "delta_tau_residual": tau_residual,
-            "delta_q_force": q_f,
-            "delta_q_moment": q_m,
-            "delta_q_residual": q_residual,
+            "contact_moments_actual": foot_moments_own,
             "friction_limit_actual": friction_limit,
             "contact_friction_ratio_max": local_ratio,
             "contact_slip_speed_max": slip_speed,
             "valid": bool(output.valid[i].item()),
-            "compensation_mode": str(output.compensation_mode),
             "cp_time": float(output.cp_time[i].item()),
             "cp_raw": self._float_array(output.cp_raw[i]),
             "cp_deadzone": self._float_array(output.cp_deadzone[i]),
@@ -612,8 +496,6 @@ class WalkPlotter:
             "cp_adjust_allowed": bool(output.cp_adjust_allowed[i].item()),
         }
         for key, value in sample.items():
-            if key == "compensation_mode":
-                continue
             if key in ("zmp_actual", "zmp_actual_world") and not zmp_valid:
                 continue  # deliberately undefined without sufficient support force
             if key in ("contact_friction_ratio_max", "contact_slip_speed_max",
@@ -669,8 +551,7 @@ class WalkPlotter:
         for fig in self.figures:
             plt.close(fig)
 
-        # Figure 1: original CoM and velocity plots. Command and MPC velocity
-        # are distinct; retain the former and add the latter as a dashed line.
+        # CoM and velocity plots; retain the user command and MPC velocity.
         fig1, axes1 = plt.subplots(3, 2, figsize=(13.5, 10), sharex=True,
                                   constrained_layout=False)
         fig1.suptitle(f"{self.case_name} | CoM và vận tốc | h_LIPM = {self.lipm_height:.4f} m",
@@ -688,7 +569,7 @@ class WalkPlotter:
         axes1[2, 1].axis("off")
         fig1.tight_layout(rect=(0, 0, 1, 0.95))
 
-        # Figure 2: joint tracking against both the IK target and actual command.
+        # Joint tracking against both the IK target and actual command.
         fig2, axes2 = plt.subplots(5, 2, figsize=(14, 13.5), sharex=True,
                                   constrained_layout=False)
         fig2.suptitle(f"{self.case_name} | Góc khớp: IK / lệnh gửi / thực tế",
@@ -709,7 +590,7 @@ class WalkPlotter:
             ax.set_xlabel("")
         fig2.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Figure 3: no extra filtering or sample offset.
+        # DCM: no extra filtering or sample offset.
         fig3, axes3 = plt.subplots(1, 2, figsize=(13, 4.5), sharex=True,
                                   constrained_layout=False)
         fig3.suptitle(f"{self.case_name} | DCM | omega = {self.omega:.4f} s^-1",
@@ -720,61 +601,37 @@ class WalkPlotter:
                             f"DCM {name.upper()} (m)", f"DCM_{name}_plan", f"DCM_{name}_actual")
         fig3.tight_layout(rect=(0, 0, 1, 0.92))
 
-        # Figure 4: only the terms selected by the compensation mode, before
-        # alpha scaling and clipping. No line is a measured actuator torque.
-        fig4, axes4 = plt.subplots(5, 2, figsize=(14, 13.5), sharex=True,
+        # Actual actuator torque. Pair left/right joints by row.
+        fig4, axes4 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
                                   constrained_layout=False)
-        fig4.suptitle(f"{self.case_name} | Mô-men bù tải (chưa nhân alpha)\n"
-                      "tau_load = tau_gravity - tau_contact; thành phần không dùng = 0",
+        fig4.suptitle(f"{self.case_name} | Mô-men thực tế do servo tạo ra",
                       fontweight="bold")
         for j, name in enumerate(JOINT_NAMES):
-            ax = axes4.flat[j]
-            ax.plot(t, a.tau_gravity[:, j], linewidth=1.5, label="tau_gravity")
-            ax.plot(t, -a.tau_contact[:, j], linewidth=1.3, label="-tau_contact")
-            ax.plot(t, a.tau_load[:, j], "--", linewidth=1.6, label="tau_load")
-            # Reference only: tau_load is unscaled feedforward, not total torque.
-            self._plot_limit_lines(ax, j)
-            self._style_axis(ax, name, "Mô-men (N·m)")
-        for ax in axes4[:-1, :].flat:
-            ax.set_xlabel("")
-        fig4.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.2)
-
-        # Figure 5: actual actuator torque, independent of compensation mode.
-        # Pair left/right joints by row without changing the stored joint order.
-        fig5, axes5 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
-                                  constrained_layout=False)
-        fig5.suptitle(f"{self.case_name} | Mô-men thực tế do servo tạo ra",
-                      fontweight="bold")
-        for j, name in enumerate(JOINT_NAMES):
-            ax = axes5[j % 5, j // 5]
+            ax = axes4[j % 5, j // 5]
             ax.plot(t, a.tau_actual[:, j], linewidth=1.5, label="tau_actual")
             ax.axhline(0, color="0.5", linewidth=0.8, linestyle=":")
             self._plot_limit_lines(ax, j)
             self._style_axis(ax, name, "Mô-men (N·m)")
             if j % 5 != 4:
                 ax.set_xlabel("")
-        fig5.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+        fig4.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Figure 6: combine the original ZMP time histories with the
-        # support-polygon history and signed support margin for convenience.
-        # Top row: predicted ZMP vs actual contact-wrench ZMP in x/y.
-        # Bottom-left: world-XY ZMP trajectory and support polygon history.
-        # Bottom-right: signed Euclidean distance to the support boundary.
+        # Combined ZMP time histories, support polygon and signed margin.
         from matplotlib.cm import ScalarMappable
         from matplotlib.colors import Normalize, LinearSegmentedColormap
 
-        fig6 = plt.figure(figsize=(14.0, 9.5), layout="constrained",
+        fig5 = plt.figure(figsize=(14.0, 9.5), layout="constrained",
                           num="ZMP / support polygon / margin")
-        gs6 = fig6.add_gridspec(2, 2, height_ratios=[1.0, 1.05])
-        ax6x = fig6.add_subplot(gs6[0, 0])
-        ax6y = fig6.add_subplot(gs6[0, 1], sharex=ax6x)
-        ax6xy = fig6.add_subplot(gs6[1, 0])
-        ax6m = fig6.add_subplot(gs6[1, 1], sharex=ax6x)
-        fig6.suptitle(f"{self.case_name} | ZMP: MPC / actual / support polygon / margin",
+        gs5 = fig5.add_gridspec(2, 2, height_ratios=[1.0, 1.05])
+        ax5x = fig5.add_subplot(gs5[0, 0])
+        ax5y = fig5.add_subplot(gs5[0, 1], sharex=ax5x)
+        ax5xy = fig5.add_subplot(gs5[1, 0])
+        ax5m = fig5.add_subplot(gs5[1, 1], sharex=ax5x)
+        fig5.suptitle(f"{self.case_name} | ZMP: MPC / actual / support polygon / margin",
                       fontweight="bold")
 
         # Time histories of ZMP x and y.
-        for ax, j, name in ((ax6x, 0, "x"), (ax6y, 1, "y")):
+        for ax, j, name in ((ax5x, 0, "x"), (ax5y, 1, "y")):
             self._plot_pair(ax, t, a.zmp_plan[:, j], a.zmp_actual[:, j],
                             f"ZMP {name.upper()} (planning frame)", f"ZMP {name.upper()} (m)",
                             f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
@@ -800,49 +657,46 @@ class WalkPlotter:
             last_draw_time = t[k]
         if history:
             # Draw each exterior hull as its own solid, closed Line2D.
-            # Keep colors dark enough to remain visible on white backgrounds.
             cmap = LinearSegmentedColormap.from_list(
                 "support_history", plt.get_cmap("viridis")(np.linspace(0.05, 0.75, 256)))
             norm = Normalize(vmin=t[0], vmax=max(t[-1], t[0] + 1e-9))
             for j, (closed, tk) in enumerate(zip(history, history_times)):
-                ax6xy.plot(closed[:, 0], closed[:, 1], linestyle="-",
+                ax5xy.plot(closed[:, 0], closed[:, 1], linestyle="-",
                           color=cmap(norm(tk)), linewidth=1.35, alpha=0.95,
                           zorder=2, label="Support history" if j == 0 else "_nolegend_")
             sm = ScalarMappable(norm=norm, cmap=cmap)
             sm.set_array(np.asarray(history_times))
-            fig6.colorbar(sm, ax=ax6xy, label="Time (s)")
+            fig5.colorbar(sm, ax=ax5xy, label="Time (s)")
         if last_poly >= 0:
             v = a.support_polygon_xy[last_poly, :a.support_vertex_count[last_poly]]
             closed = np.vstack((v, v[0]))
-            ax6xy.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.2,
+            ax5xy.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.2,
                       linestyle="-", zorder=3, label="Last valid support boundary")
         xy = a.zmp_support_world
-        ax6xy.plot(xy[:, 0], xy[:, 1], color="tab:red", linewidth=1.4, zorder=4, label="ZMP")
+        ax5xy.plot(xy[:, 0], xy[:, 1], color="tab:red", linewidth=1.4, zorder=4, label="ZMP")
         valid_zmp = np.flatnonzero(np.isfinite(xy).all(axis=1))
         if valid_zmp.size:
             k = valid_zmp[-1]
-            ax6xy.plot(*xy[k], "o", color="tab:red", markersize=5, zorder=5, label="Last valid ZMP")
-        ax6xy.autoscale_view()
-        ax6xy.set(xlabel="World X (m)", ylabel="World Y (m)")
-        ax6xy.set_aspect("equal", adjustable="box")
-        ax6xy.grid(True, alpha=0.3)
-        ax6xy.set_title("World-XY support polygon and ZMP (active feet)", fontsize=11)
-        ax6xy.legend(loc="upper center", bbox_to_anchor=(0.5, -0.48), ncol=2, fontsize=8)
+            ax5xy.plot(*xy[k], "o", color="tab:red", markersize=5, zorder=5, label="Last valid ZMP")
+        ax5xy.autoscale_view()
+        ax5xy.set(xlabel="World X (m)", ylabel="World Y (m)")
+        ax5xy.set_aspect("equal", adjustable="box")
+        ax5xy.grid(True, alpha=0.3)
+        ax5xy.set_title("World-XY support polygon and ZMP (active feet)", fontsize=11)
+        ax5xy.legend(loc="upper center", bbox_to_anchor=(0.5, -0.48), ncol=2, fontsize=8)
 
         # Signed Euclidean distance to the same exterior hull.
-        ax6m.axhline(0., color="black", linestyle="--", linewidth=1, label="Boundary")
-        ax6m.plot(t, 1000*a.zmp_support_margin, color="tab:red", linewidth=1.2,
+        ax5m.axhline(0., color="black", linestyle="--", linewidth=1, label="Boundary")
+        ax5m.plot(t, 1000*a.zmp_support_margin, color="tab:red", linewidth=1.2,
                   label="ZMP margin")
-        self._style_axis(ax6m, "Signed ZMP stability margin", "ZMP margin (mm)")
-        ax6m.set_xlabel("Time (s)")
-        ax6m.legend(loc="best", fontsize=9)
+        self._style_axis(ax5m, "Signed ZMP stability margin", "ZMP margin (mm)")
+        ax5m.set_xlabel("Time (s)")
+        ax5m.legend(loc="best", fontsize=9)
 
-        # Figure 7: record the actual CP pipeline at t[k], not the DCM
-        # reconstructed at t[k+1]. Use mm for readability; held ticks
-        # are explicitly marked.
-        fig7, axes7 = plt.subplots(2, 2, figsize=(14, 8), sharex=True,
+        # Actual CP pipeline at t[k]. Use mm; held ticks are marked.
+        fig6, axes6 = plt.subplots(2, 2, figsize=(14, 8), sharex=True,
                                   constrained_layout=False)
-        fig7.suptitle(f"{self.case_name} | Capture Point: Dead Zone / Saturation / Landing",
+        fig6.suptitle(f"{self.case_name} | Capture Point: Dead Zone / Saturation / Landing",
                       fontweight="bold")
         cp_t = a.cp_time
         dz_mm = 1000.0 * self._float_array(self.controller.capture_point.step_deadzone)
@@ -850,7 +704,7 @@ class WalkPlotter:
         gain = self._float_array(self.controller.capture_point.step_gain)
         held = ~a.cp_adjust_allowed
         for j, name in enumerate("xy"):
-            ax = axes7[0, j]
+            ax = axes6[0, j]
             ax.plot(cp_t, 1000 * a.cp_raw[:, j], linewidth=1.2, label="Raw (K_CP * e_DCM)")
             ax.plot(cp_t, 1000 * a.cp_deadzone[:, j], "--", linewidth=1.3, label="After dead zone")
             ax.plot(cp_t, 1000 * a.cp_limited[:, j], ":", linewidth=2.0, label="After saturation")
@@ -862,7 +716,7 @@ class WalkPlotter:
             self._style_axis(ax, f"CP {name.upper()} | K={gain[j]:g}, dz={dz_mm[j]:g} mm", "Correction (mm)")
             ax.set_xlabel("")
 
-            ax = axes7[1, j]
+            ax = axes6[1, j]
             limited = 1000 * a.cp_limited[:, j]
             landing = 1000 * a.cp_landing_offset[:, j]
             ax.plot(cp_t, limited, "--", linewidth=1.3, label="CP after saturation")
@@ -871,159 +725,96 @@ class WalkPlotter:
                     color="black", linestyle="none", label="Update blocked / held")
             self._style_axis(ax, f"Landing offset {name.upper()}", "Offset (mm)")
             ax.set_xlabel("Controller time t_k (s)")
-        fig7.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.5)
+        fig6.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.5)
 
-        # Figure 8: actual base attitude relative to world, in degrees.
-        # The zero line is a visual reference, not an IK attitude command.
-        fig8, axes8 = plt.subplots(3, 1, figsize=(12.5, 8.0), sharex=True,
+        # Actual base attitude relative to world, in degrees.
+        fig7, axes7 = plt.subplots(3, 1, figsize=(12.5, 8.0), sharex=True,
                                   constrained_layout=False)
-        fig8.suptitle(f"{self.case_name} | Body orientation: Roll / Pitch / Yaw",
+        fig7.suptitle(f"{self.case_name} | Body orientation: Roll / Pitch / Yaw",
                       fontweight="bold")
         rpy_deg = np.rad2deg(a.body_rpy)
         for j, name in enumerate(("Roll", "Pitch", "Yaw")):
-            ax = axes8[j]
+            ax = axes7[j]
             ax.plot(t, rpy_deg[:, j], linewidth=1.5, label=f"{name.lower()}_actual")
             ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
             self._style_axis(ax, name, f"{name} (deg)")
             if j != 2:
                 ax.set_xlabel("")
-        fig8.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+        fig7.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Figure 9: GRF comparison. Columns are L/R/total, rows are X/Y/Z.
-        # The same vertical scale per component permits direct comparison.
-        # No filtering or clipping; actual = last evaluated physics substep.
-        fig9, axes9 = plt.subplots(3, 3, figsize=(15, 10), sharex=True,
+        # Measured GRF: left, right and total in world axes.
+        fig8, axes8 = plt.subplots(3, 3, figsize=(15, 10), sharex=True,
                                   sharey="row", constrained_layout=False)
-        pred_note = ("used in compensation" if np.all(
-            a.compensation_mode == "gravity_wrench_compensation")
-            else "model prediction; not applied in baseline/gravity-only")
-        fig9.suptitle(f"{self.case_name} | Ground reaction forces\n"
-                      f"LIPM + force distribution ({pred_note}) / MuJoCo",
+        fig8.suptitle(f"{self.case_name} | Measured ground reaction forces",
                       fontweight="bold")
-        pred = np.concatenate((a.contact_forces_pred,
-                               a.total_force_pred[:, None, :]), axis=1)
         actual = np.concatenate((a.contact_forces_actual,
                                  a.total_force_actual[:, None, :]), axis=1)
         for j, component in enumerate("xyz"):
             for k, foot in enumerate(("Left foot", "Right foot", "Total force")):
-                ax = axes9[j, k]
-                ax.plot(t, pred[:, k, j], color="tab:blue", linestyle="--",
-                        linewidth=1.6, label="Predicted")
+                ax = axes8[j, k]
                 ax.plot(t, actual[:, k, j], color="tab:orange", linewidth=1.2,
-                        alpha=0.9, label="Actual")
+                        label="Actual")
                 ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
                 self._style_axis(ax, f"{foot} | f_{component}", f"f_{component} (N)")
                 if j != 2:
                     ax.set_xlabel("")
-        fig9.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+        fig8.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
 
-        # Figure 10: per-foot friction feasibility and actual slip indicators.
-        # Actual resultant friction capacity = sum_j(mu_j * fn_j).
-        # Local maxima catch slip that can be hidden by force cancellation.
-        fig10, axes10 = plt.subplots(4, 2, figsize=(14, 11), sharex=True,
-                                    sharey="row", constrained_layout=False)
-        fig10.suptitle(f"{self.case_name} | Friction cone and contact slip diagnostics",
-                       fontweight="bold")
-        ft_pred = np.linalg.norm(a.contact_forces_pred[..., :2], axis=-1)
+        # Measured friction capacity, local cone utilization and slip speed.
+        fig9, axes9 = plt.subplots(3, 2, figsize=(14, 9), sharex=True,
+                                  sharey="row", constrained_layout=False)
+        fig9.suptitle(f"{self.case_name} | Friction cone and contact slip diagnostics",
+                      fontweight="bold")
         ft_actual = np.linalg.norm(a.contact_forces_actual[..., :2], axis=-1)
-        bound_pred = a.contact_forces_pred[..., 2] * self.friction_mu_pred[None, :]
+        bound = a.friction_limit_actual
         for k, foot in enumerate(("Left foot", "Right foot")):
-            for row, ft, bound, label in (
-                    (0, ft_pred, bound_pred, "Predicted"),
-                    (1, ft_actual, a.friction_limit_actual, "Actual")):
-                ax = axes10[row, k]
-                ax.plot(t, ft[:, k], color="tab:blue" if row == 0 else "tab:orange",
-                        linewidth=1.3, label="Tangential resultant")
-                ax.plot(t, bound[:, k], color="black", linestyle="--",
-                        linewidth=1.2, label="Friction limit")
-                ax.fill_between(t, bound[:, k], ft[:, k],
-                                where=ft[:, k] > bound[:, k] + 1e-6,
-                                color="tab:red", alpha=0.25, label="Above limit")
-                title = f"{foot} | {label} friction cone"
-                if row == 0:
-                    title += f" (mu={self.friction_mu_pred[k]:g})"
-                self._style_axis(ax, title, "Force (N)")
-                ax.set_xlabel("")
-            ax = axes10[2, k]
+            ax = axes9[0, k]
+            ax.plot(t, ft_actual[:, k], color="tab:orange", linewidth=1.3,
+                    label="Tangential resultant")
+            ax.plot(t, bound[:, k], color="black", linestyle="--",
+                    linewidth=1.2, label="Friction limit")
+            ax.fill_between(t, bound[:, k], ft_actual[:, k],
+                            where=ft_actual[:, k] > bound[:, k] + 1e-6,
+                            color="tab:red", alpha=0.25, label="Above limit")
+            self._style_axis(ax, f"{foot} | Actual friction cone", "Force (N)")
+            ax.set_xlabel("")
+            ax = axes9[1, k]
             ax.plot(t, a.contact_friction_ratio_max[:, k], color="tab:purple",
                     linewidth=1.2, label="Max loaded point ratio")
             ax.axhline(1.0, color="black", linestyle="--", linewidth=1.0,
                        label="Cone boundary")
             self._style_axis(ax, f"{foot} | Local cone utilization", "Ratio (-)")
             ax.set_xlabel("")
-            ax = axes10[3, k]
+            ax = axes9[2, k]
             ax.plot(t, a.contact_slip_speed_max[:, k], color="tab:green",
                     linewidth=1.2, label="Max loaded point speed")
             ax.axhline(self.slip_speed_reference, color="black", linestyle="--",
                        linewidth=1.0, label="Reference (not a slip guarantee)")
             self._style_axis(ax, f"{foot} | Relative tangential velocity", "Speed (m/s)")
-        fig10.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
+        fig9.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Figure 11: external contact moments, not joint torques. Both
-        # wrenches are expressed about the same predicted IK site in {P}.
-        fig11, axes11 = plt.subplots(3, 2, figsize=(13.5, 9), sharex=True,
+        # Measured contact moments about actual foot sites, in world axes.
+        fig10, axes10 = plt.subplots(3, 2, figsize=(13.5, 9), sharex=True,
                                     sharey="row", constrained_layout=False)
-        fig11.suptitle(f"{self.case_name} | Contact moments at predicted IK foot sites\n"
-                       f"CoP model ({pred_note}) / MuJoCo wrench transported to same point",
+        fig10.suptitle(f"{self.case_name} | Measured contact moments at actual foot sites",
                        fontweight="bold")
         for j, component in enumerate("xyz"):
             for k, foot in enumerate(("Left foot", "Right foot")):
-                ax = axes11[j, k]
-                ax.plot(t, a.contact_moments_pred[:, k, j], color="tab:blue",
-                        linestyle="--", linewidth=1.6, label="Predicted")
+                ax = axes10[j, k]
                 ax.plot(t, a.contact_moments_actual[:, k, j], color="tab:orange",
-                        linewidth=1.2, alpha=0.9, label="Actual (same point)")
+                        linewidth=1.2, label="Actual")
                 ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
                 self._style_axis(ax, f"{foot} | M_{component}", f"M_{component} (N·m)")
                 if j != 2:
                     ax.set_xlabel("")
-        fig11.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+        fig10.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
 
-        # Figures 12 and 13: same-sample, hypothetical extra compensation
-        # from replacing the predicted wrench alone. Invalid controller ticks
-        # are masked in these figures; no smoothing or clipping of residuals.
-        # In baseline/gravity-only modes the reference is the hypothetical
-        # full predicted-wrench model, not the command used in those modes.
-        valid_mask = a.valid[:, None]
-        fig12, axes12 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
-                                      sharey="row", constrained_layout=False)
-        fig12.suptitle(f"{self.case_name} | Contact wrench residual torque\n"
-                       "-J_IK^T (w_actual - w_predicted) | unscaled, diagnostic only",
-                       fontweight="bold")
-        fig13, axes13 = plt.subplots(5, 2, figsize=(14, 12), sharex=True,
-                                      sharey="row", constrained_layout=False)
-        fig13.suptitle(f"{self.case_name} | Equivalent joint position residual\n"
-                       "alpha/Kp times residual torque | before clipping, diagnostic only",
-                       fontweight="bold")
-        for fig, axes, values, unit, prefix in (
-                (fig12, axes12, (a.delta_tau_force, a.delta_tau_moment,
-                                 a.delta_tau_residual), "Torque (N·m)", "tau"),
-                (fig13, axes13, tuple(np.rad2deg(v) for v in
-                                     (a.delta_q_force, a.delta_q_moment,
-                                      a.delta_q_residual)), "Angle (deg)", "q")):
-            parts = [np.where(valid_mask, v, np.nan) for v in values]
-            for j, name in enumerate(JOINT_NAMES):
-                ax = axes[j % 5, j // 5]
-                ax.plot(t, parts[0][:, j], color="tab:blue", linewidth=1.2,
-                        label=f"Delta {prefix}_force")
-                ax.plot(t, parts[1][:, j], color="tab:orange", linewidth=1.2,
-                        label=f"Delta {prefix}_moment")
-                ax.plot(t, parts[2][:, j], color="tab:green", linewidth=1.6,
-                        linestyle="--", label=f"Delta {prefix}_total")
-                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
-                self._style_axis(ax, name, unit)
-                if j % 5 != 4:
-                    ax.set_xlabel("")
-            fig.tight_layout(rect=(0, 0, 1, 0.94), h_pad=1.2)
-
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9,
-                        fig10, fig11, fig12, fig13]
+        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10]
         return self.figures
 
     def show(self, block: bool = True):
         import matplotlib.pyplot as plt
         self.make_figures()
-        # run_common invokes this after the viewer context has exited.
-        # Matplotlib owns its event loop; no plt.pause or viewer.sync here.
+        # Matplotlib owns its event loop after the viewer context exits.
         plt.show(block=block)
         return self.figures

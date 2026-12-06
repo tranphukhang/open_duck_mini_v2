@@ -1,12 +1,12 @@
 """Gait controller for Open Duck Mini V2, 50 Hz.
 
 Pipeline: batched GT tensors -> Scheduler -> Footstep/reanchor/CP -> ZMP/LIPM-MPC
-          -> Swing -> Whole-Body IK -> Load Compensation.
+          -> Swing -> Whole-Body IK -> joint position command.
 
 All references use {P}, with axes parallel to MuJoCo {W}.
 No direct MPC state feedback. GT affects CP and reanchor_x only.
 No mj_step() here: the runner advances physics between controller ticks.
-Reset reads base pose and joint angles once; WBIK warm start is uncompensated.
+Reset reads base pose and joint angles once; WBIK retains its warm start.
 """
 from __future__ import annotations
 
@@ -24,10 +24,6 @@ from .lipm_mpc import LIPMMPC
 from .swing_trajectory import SwingTrajectoryGenerator
 from .robot_kinematics import RobotKinematics
 from .whole_body_IK import WholeBodyIK
-from .load_compensation import (
-    LoadCompensation, LoadCompensationParams,
-    CompensationMode, COMPENSATION_MODES,
-)
 from .state_estimate import GroundTruthStateEstimator, GroundTruthState, RobotState
 
 
@@ -61,14 +57,7 @@ class WalkConfig:
     ik_initial_iterations: int = 8
     ik_warm_iterations: int = 1
 
-    # Feedforward load compensation parameters.
-    load_gain: float = 1.0        # alpha: 0..1
-    servo_kp: float = 13.37       # N*m/rad, MJCF v5
-    cop_moment: bool = True
     gravity: float = 9.81
-
-    # Select one of the three experimental cases. Default is full compensation.
-    compensation_mode: CompensationMode = "gravity_wrench_compensation"
 
     def __post_init__(self):
         if self.dt <= 0 or self.period_phase <= 0:
@@ -79,22 +68,15 @@ class WalkConfig:
             raise ValueError("horizon >= 2 and num_footsteps >= 4 are required")
         if self.ik_initial_iterations < 1 or self.ik_warm_iterations < 1:
             raise ValueError("IK iteration counts must be >= 1")
-        if not (0.0 <= self.load_gain <= 1.0):
-            raise ValueError("load_gain must lie in [0, 1]")
-        if self.servo_kp <= 0 or self.gravity <= 0:
-            raise ValueError("servo_kp and gravity must be positive")
-        if self.compensation_mode not in COMPENSATION_MODES:
-            raise ValueError(f"Invalid compensation_mode {self.compensation_mode!r}; "
-                             f"expected one of {COMPENSATION_MODES}")
+        if self.gravity <= 0:
+            raise ValueError("gravity must be positive")
 
 
 @dataclass
 class WalkOutput:
     """Outputs for command at t_(k+1), all batched. Foot order L,R."""
     q_cmd: torch.Tensor           # (B,10), commanded rad, clipped to joint limits
-    q_ik: torch.Tensor            # (B,10), WBIK before load compensation
-    delta_q_load: torch.Tensor    # (B,10), un-clipped offset rad; zero in baseline
-    tau_load: torch.Tensor        # (B,10), N*m; zero in baseline
+    q_ik: torch.Tensor            # (B,10), WBIK before joint-limit clipping
     com_des: torch.Tensor         # (B,3), planned CoM in {P}
     feet_des: torch.Tensor        # (B,2,3), planned feet at t_(k+1) in {P}
     contact: torch.Tensor         # (B,2), planned contact at t_(k+1)
@@ -104,15 +86,6 @@ class WalkOutput:
     reanchor_dx: torch.Tensor     # (B,), shift of planned x at new step
     j_now: torch.Tensor          # (B,), step index at t_k
     valid: torch.Tensor          # (B,), finite GT and IK result
-
-    # Inactive terms are zero, not measured physical loads.
-    compensation_mode: CompensationMode
-    tau_gravity: torch.Tensor     # (B,10), gravity compensation
-    tau_contact: torch.Tensor     # (B,10), external contact torque
-    contact_forces_pred: torch.Tensor  # (B,2,3), predicted GRF in {P}, N; L,R
-    total_force_pred: torch.Tensor     # (B,3), predicted total GRF in {P}, N
-    contact_moments_pred: torch.Tensor # (B,2,3), external moment at IK sites, N*m
-    contact_moment_sites_pred: torch.Tensor # (B,2,3), IK foot site positions in {P}, m
 
     # CP diagnostics at t_k (before MPC and physics), in metres.
     cp_time: torch.Tensor           # (B,), scheduler time at calculation
@@ -129,12 +102,7 @@ class WalkOutput:
 
 
 class WalkController:
-    """Orchestrate existing gait modules without rewriting their algorithms.
-
-    Use WalkConfig(compensation_mode="baseline") or
-    "gravity_compensation" or "gravity_wrench_compensation".
-    Runtime mode selection: ctrl.set_compensation_mode(mode).
-    """
+    """Orchestrate the gait pipeline and produce joint position commands."""
 
     def __init__(
         self,
@@ -172,18 +140,10 @@ class WalkController:
             swing_height=c.swing_height,
         )
         self.ik = WholeBodyIK(self.kin)
-        self.load_comp = LoadCompensation(
-            self.kin,
-            LoadCompensationParams(
-                gravity=c.gravity, load=c.load_gain, servo_kp=c.servo_kp,
-                cop_moment=c.cop_moment, zmp_offset_out=c.zmp_offset_y_out,
-            ),
-        )
         self.capture_point: CapturePoint | None = None
         self.mpc: LIPMMPC | None = None
         self.lipm_height: float | None = None
         self.initialized = False
-        self.set_compensation_mode(c.compensation_mode)
         self._joint_qpos_adr = [
             int(model.jnt_qposadr[model.joint(name).id]) for name in JOINT_NAMES
         ]
@@ -215,12 +175,6 @@ class WalkController:
                                           device=self.device).expand(self.n, 2).clone()
         self.applied_swing_height = torch.full((self.n,), c.swing_height,
                                                dtype=torch.float32, device=self.device)
-
-    def set_compensation_mode(self, mode: CompensationMode) -> None:
-        """Select one of the three modes without resetting the gait state."""
-        if mode not in COMPENSATION_MODES:
-            raise ValueError(f"Invalid mode {mode!r}; expected one of {COMPENSATION_MODES}")
-        self.compensation_mode = mode
 
     @staticmethod
     def _remove_yaw(foot_rot: torch.Tensor) -> torch.Tensor:
@@ -468,7 +422,7 @@ class WalkController:
 
     @torch.no_grad()
     def step(self, data, cmd) -> WalkOutput:
-        """Legacy MuJoCo wrapper. No change to run_common or plotter required."""
+        """Read the current MuJoCo state and execute one gait tick."""
         if not self.initialized:
             raise RuntimeError("Call reset(data) before step(data, cmd)")
         return self.step_from_state(self.estimator.update(self._data_list(data)), cmd)
@@ -619,7 +573,7 @@ class WalkController:
         )
         com_des = torch.cat((self.com_state[:, :, 0], self.com_z[:, None]), dim=1)
 
-        # 7. WBIK. Always retain UNCOMPENSATED warm start.
+        # 7. WBIK. Retain its original warm-start state.
         base_pos, base_rot, q_ik, ks = self._solve_ik(com_des, feet_des)
         ik_finite = (
             torch.isfinite(base_pos).all(dim=1)
@@ -645,43 +599,13 @@ class WalkController:
         self._pending_initial.clear()
         self._initial_ids = self._warm_ids = None
 
-        # 8. Select one of the three feedforward compensation modes.
-        # All quantities refer to t_(k+1); no change to the preceding pipeline.
+        # 8. Direct WBIK command and original baseline ZMP calculation.
         com_acc = self.com_state[:, :, 2]
         zmp = self.com_state[:, :, 0] - com_acc * (self.lipm_height / cfg.gravity)
-        mode = self.compensation_mode
-        loaded = self.load_comp.compute(
-            q_ik=q_ik, ks=ks, contact=contact_next,
-            feet=feet_des, com_acc=com_acc, zmp=zmp,
-            mode=mode,
-        )
-        # Diagnostics: exact forces used by full compensation. For the other
-        # two modes, evaluate the same force model only for comparison; these
-        # predicted forces are NOT used to modify their joint commands.
-        if mode == "gravity_wrench_compensation":
-            total_force_pred = loaded.total_force
-            contact_forces_pred = loaded.contact_forces
-            contact_moments_pred = loaded.contact_moments
-        else:
-            total_force_pred = self.load_comp.compute_total_force(com_acc)
-            contact_forces_pred = self.load_comp.distribute_contact_forces(
-                total_force_pred, contact_next, feet_des, zmp
-            )
-            contact_moments_pred = self.load_comp.compute_contact_moments(
-                contact_forces_pred, contact_next, feet_des, zmp
-            )
-        # The load model applies these free moments at ks.site_pos, even
-        # though the CoP lever arm was estimated from feet_des.
-        if contact_moments_pred is None:
-            contact_moments_pred = torch.zeros_like(contact_forces_pred)
-        contact_moment_sites_pred = ks.site_pos.clone()
-        q_target = loaded.q_cmd
-        delta_q_load = loaded.delta_q
-        tau_load = loaded.joint_torques
+        q_target = q_ik
 
-        # Reject nonfinite compensation BEFORE clipping; preserve last safe command.
+        # Reject nonfinite targets before clipping; preserve the last safe command.
         valid = valid & torch.isfinite(q_target).all(dim=1)
-        # Respect actuator's joint-position limits, do not send NaNs.
         q_target = torch.minimum(
             torch.maximum(q_target, self.kin.qmin[None, :]), self.kin.qmax[None, :]
         )
@@ -692,18 +616,10 @@ class WalkController:
         self._prepared_tick = None
 
         return WalkOutput(
-            q_cmd=q_cmd, q_ik=q_ik, delta_q_load=delta_q_load,
-            tau_load=tau_load, com_des=com_des, feet_des=feet_des,
+            q_cmd=q_cmd, q_ik=q_ik, com_des=com_des, feet_des=feet_des,
             contact=contact_next, zmp=zmp, zmp_ref=zmp_ref,
             dcm_error=dcm_error, reanchor_dx=reanchor_dx,
             j_now=j_now, valid=valid,
-            compensation_mode=mode,
-            tau_gravity=loaded.tau_gravity,
-            tau_contact=loaded.tau_contact,
-            contact_forces_pred=contact_forces_pred,
-            total_force_pred=total_force_pred,
-            contact_moments_pred=contact_moments_pred,
-            contact_moment_sites_pred=contact_moment_sites_pred,
             cp_time=cp_time,
             cp_raw=correction_raw,
             cp_deadzone=correction_dz,
