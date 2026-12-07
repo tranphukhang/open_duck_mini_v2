@@ -1,3 +1,4 @@
+
 from pathlib import Path
 
 import mujoco
@@ -89,6 +90,10 @@ def get_spec() -> mujoco.MjSpec:
 BAM_MOTOR_NAME = "feetech_sts3215_7_4V"
 BAM_MODEL_NAME = "m5"
 
+# Symmetric motor torque limit [Nm].
+# Same as the Model-based V6 CPU simulation.
+BAM_TORQUE_LIMIT = 3.324549
+
 # Fixed command delay:
 # 10 physics steps x 0.0005 s = 0.005 s.
 COMMAND_DELAY_STEPS = 10
@@ -99,6 +104,9 @@ ROBOT_ARTICULATION = EntityArticulationInfoCfg(
             motor_name=BAM_MOTOR_NAME,
             model=BAM_MODEL_NAME,
             target_names_expr=JOINT_NAMES,
+
+            torque_limit=BAM_TORQUE_LIMIT,
+
             delay_min_lag=COMMAND_DELAY_STEPS,
             delay_max_lag=COMMAND_DELAY_STEPS,
         ),
@@ -131,7 +139,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
         "R_ankle":     -0.349065850,
     },
 
-    joint_vel={" .*".strip(): 0.0},
+    joint_vel={".*": 0.0},
 )
 
 
