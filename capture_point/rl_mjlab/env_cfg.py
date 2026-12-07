@@ -229,6 +229,11 @@ def get_event_cfg():
             func=bam_init,
             mode="startup",
         ),
+
+        "reset_scene_to_default": EventTermCfg(
+            func=mdp.reset_scene_to_default,
+            mode="reset",
+        ),
     }
 
 
