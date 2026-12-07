@@ -4,11 +4,17 @@ from bam.mjlab import bam_init
 from .bam_actuator import reset_robot_to_home
 
 from mjlab.envs import ManagerBasedRlEnvCfg, mdp
-from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+
+from mjlab.managers.observation_manager import (
+    ObservationGroupCfg,
+    ObservationTermCfg,
+)
+
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.managers.event_manager import EventTermCfg
+
 from mjlab.scene import SceneCfg
 from mjlab.sensor import ContactSensorCfg, ContactMatch
 from mjlab.sim import MujocoCfg, SimulationCfg
@@ -37,14 +43,12 @@ from .velocity_command import SmoothVelocityCommandCfg
 
 from .observations import (
     FOOT_CONTACT_SENSOR_NAME,
-    com_position_error,
-    com_velocity_error,
     velocity_command,
-    gait_phase,
+    swing_phase,
+    planned_footholds,
+    actual_foot_positions,
+    reference_foot_positions,
     previous_applied_action,
-    gait_reference_contact,
-    foot_contact,
-    foot_air_time,
 )
 
 from .rewards import (
@@ -58,9 +62,9 @@ from .rewards import (
 from .terminations import invalid_model_based
 
 
-# ============================================================
+# ==========================================================
 # 1. SIMULATION PARAMETERS
-# ============================================================
+# ==========================================================
 
 PHYSICS_DT = 0.0005
 DECIMATION = 40
@@ -74,37 +78,39 @@ ENV_SPACING = 2.0
 GROUND_FRICTION = 0.6
 
 
-# ============================================================
+# ==========================================================
 # 2. VELOCITY COMMANDS
-# ============================================================
+# ==========================================================
 
 VX_RANGE = (-0.1, 0.2)
 VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
 
 
-# ============================================================
+# ==========================================================
 # 3. OBSERVATION DIMENSIONS
-# ============================================================
+# ==========================================================
 
 OBS_DIM = (
-    2
-    + 2
-    + 3
-    + 3
-    + 2 * len(JOINT_NAMES)
-    + 2
-    + 2
-    + ACTION_DIM
+    3                     # Projected gravity
+    + 3                   # Base linear velocity
+    + 3                   # Base angular velocity
+    + 2                   # Velocity commands
+    + len(JOINT_NAMES)    # Joint positions
+    + len(JOINT_NAMES)    # Joint velocities
+    + 2                   # Swing phase
+    + 4                   # Planned footholds
+    + 6                   # Actual foot positions
+    + 6                   # Reference foot positions
+    + ACTION_DIM          # Previous applied action
 )
 
-PRIVILEGED_OBS_DIM = 6
-CRITIC_OBS_DIM = OBS_DIM + PRIVILEGED_OBS_DIM
+CRITIC_OBS_DIM = OBS_DIM
 
 
-# ============================================================
+# ==========================================================
 # 4. REWARD AND TERMINATION PARAMETERS
-# ============================================================
+# ==========================================================
 
 TRACKING_VEL_STD = 0.1
 MAX_BODY_TILT_DEG = 60.0
@@ -120,9 +126,9 @@ REWARD_WEIGHTS = {
 }
 
 
-# ============================================================
+# ==========================================================
 # 5. SIMULATION CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_sim_cfg():
 
@@ -139,14 +145,15 @@ def get_sim_cfg():
     )
 
 
-# ============================================================
+# ==========================================================
 # 6. TERRAIN CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_terrain_cfg():
 
     return TerrainEntityCfg(
         terrain_type="plane",
+
         geoms=(
             GeomCfg(
                 geom_names_expr=(r"^terrain$",),
@@ -154,6 +161,7 @@ def get_terrain_cfg():
                 conaffinity=1,
                 condim=3,
                 priority=1,
+
                 friction=(
                     GROUND_FRICTION,
                     0.005,
@@ -164,9 +172,9 @@ def get_terrain_cfg():
     )
 
 
-# ============================================================
+# ==========================================================
 # 7. CONTACT SENSOR
-# ============================================================
+# ==========================================================
 
 def get_contact_switch_cfg():
 
@@ -191,9 +199,9 @@ def get_contact_switch_cfg():
     )
 
 
-# ============================================================
+# ==========================================================
 # 8. SCENE CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_scene_cfg(
     num_envs=1,
@@ -219,9 +227,9 @@ def get_scene_cfg(
     )
 
 
-# ============================================================
+# ==========================================================
 # 9. EVENT CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_event_cfg():
 
@@ -238,9 +246,9 @@ def get_event_cfg():
     }
 
 
-# ============================================================
+# ==========================================================
 # 10. COMMAND CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_command_cfg():
 
@@ -269,14 +277,14 @@ def get_command_cfg():
     )
 
 
-# ============================================================
+# ==========================================================
 # 11. ACTION CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_action_cfg():
 
-    # Gaussian samples are squashed by tanh inside
-    # AdaptiveAction. PPO retains raw Gaussian samples.
+    # PPO retains raw Gaussian samples.
+    # AdaptiveAction applies tanh and affine mapping.
 
     return AdaptiveActionCfg(
         entity_name=ROBOT_NAME,
@@ -284,9 +292,9 @@ def get_action_cfg():
     )
 
 
-# ============================================================
+# ==========================================================
 # 12. OBSERVATION CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def joint_asset():
 
@@ -300,25 +308,33 @@ def joint_asset():
 def get_observation_terms():
 
     return {
-        "com_position_error": ObservationTermCfg(
-            func=com_position_error,
-        ),
 
-        "com_velocity_error": ObservationTermCfg(
-            func=com_velocity_error,
-        ),
-
+        # 1. Projected gravity: 3D
         "projected_gravity": ObservationTermCfg(
             func=mdp.projected_gravity,
         ),
 
-        "body_ang_vel": ObservationTermCfg(
+        # 2. Base linear velocity: 3D
+        "base_lin_vel": ObservationTermCfg(
+            func=mdp.base_lin_vel,
+        ),
+
+        # 3. Base angular velocity: 3D
+        "base_ang_vel": ObservationTermCfg(
             func=mdp.builtin_sensor,
             params={
-                "sensor_name": f"{ROBOT_NAME}/imu_ang_vel",
+                "sensor_name": (
+                    f"{ROBOT_NAME}/imu_ang_vel"
+                ),
             },
         ),
 
+        # 4. Velocity commands: 2D
+        "velocity_command": ObservationTermCfg(
+            func=velocity_command,
+        ),
+
+        # 5. Joint positions: 10D
         "joint_pos": ObservationTermCfg(
             func=mdp.joint_pos_rel,
             params={
@@ -327,6 +343,7 @@ def get_observation_terms():
             },
         ),
 
+        # 6. Joint velocities: 10D
         "joint_vel": ObservationTermCfg(
             func=mdp.joint_vel_rel,
             params={
@@ -334,33 +351,29 @@ def get_observation_terms():
             },
         ),
 
-        "velocity_command": ObservationTermCfg(
-            func=velocity_command,
+        # 7. Swing phase: 2D
+        "swing_phase": ObservationTermCfg(
+            func=swing_phase,
         ),
 
-        "gait_phase": ObservationTermCfg(
-            func=gait_phase,
+        # 8. Planned footholds: 4D
+        "planned_footholds": ObservationTermCfg(
+            func=planned_footholds,
         ),
 
+        # 9. Actual foot positions: 6D
+        "actual_foot_positions": ObservationTermCfg(
+            func=actual_foot_positions,
+        ),
+
+        # 10. Reference foot positions: 6D
+        "reference_foot_positions": ObservationTermCfg(
+            func=reference_foot_positions,
+        ),
+
+        # 11. Previous applied action: 3D
         "previous_applied_action": ObservationTermCfg(
             func=previous_applied_action,
-        ),
-    }
-
-
-def get_privileged_observation_terms():
-
-    return {
-        "gait_contact_ref": ObservationTermCfg(
-            func=gait_reference_contact,
-        ),
-
-        "foot_contact": ObservationTermCfg(
-            func=foot_contact,
-        ),
-
-        "foot_air_time": ObservationTermCfg(
-            func=foot_air_time,
         ),
     }
 
@@ -370,24 +383,21 @@ def get_observation_cfg(manual_commands=False):
     if manual_commands:
         return {}
 
+    # Symmetric Actor-Critic.
+    # Both networks receive the same 52D policy observation.
+
     return {
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
-
-        "privileged": ObservationGroupCfg(
-            terms=get_privileged_observation_terms(),
-            concatenate_terms=True,
-            enable_corruption=False,
-        ),
     }
 
 
-# ============================================================
+# ==========================================================
 # 13. REWARD CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_reward_cfg():
 
@@ -442,20 +452,22 @@ def get_reward_cfg():
     }
 
 
-# ============================================================
+# ==========================================================
 # 14. TERMINATION CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_termination_cfg():
 
     return {
         "bad_orientation": TerminationTermCfg(
             func=mdp.bad_orientation,
+
             params={
                 "limit_angle": math.radians(
                     MAX_BODY_TILT_DEG
                 ),
             },
+
             time_out=False,
         ),
 
@@ -476,9 +488,9 @@ def get_termination_cfg():
     }
 
 
-# ============================================================
+# ==========================================================
 # 15. ENVIRONMENT CONFIGURATION
-# ============================================================
+# ==========================================================
 
 def get_env_cfg(
     num_envs=1,
