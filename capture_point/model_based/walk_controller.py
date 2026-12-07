@@ -47,8 +47,6 @@ class WalkConfig:
     step_deadzone: tuple[float, float] = (0.005, 0.005)  # m, after CP gain
     step_limit: tuple[float, float] = (0.10, 0.10)
     min_step_width: float = 0.12
-    zmp_offset_x: float = 0.005
-    zmp_offset_y_out: float = 0.007
     q_zmp: float = 1.0
     q_vel: float = 1e-3
     r_jerk: float = 1e-6
@@ -131,10 +129,7 @@ class WalkController:
             num_envs=self.n, period_phase=c.period_phase,
             num_footsteps=c.num_footsteps, device=self.device,
         )
-        self.zmp_generator = ZMPGenerator(
-            zmp_offset_x=c.zmp_offset_x, zmp_offset_y_out=c.zmp_offset_y_out,
-            horizon=c.horizon,
-        )
+        self.zmp_generator = ZMPGenerator(horizon=c.horizon)
         self.swing = SwingTrajectoryGenerator(
             period_phase=c.period_phase, double_support=c.double_support,
             swing_height=c.swing_height,
