@@ -12,7 +12,7 @@ from PIL import Image
 SEED = 42
 
 LENGTH = 4.0          # m
-WIDTH = 5.0           # m
+WIDTH = 3.0           # m
 RESOLUTION = 0.025    # m
 
 SMOOTH_SIGMA = 0.5    # grid cells
