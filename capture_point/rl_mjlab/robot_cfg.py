@@ -2,7 +2,7 @@ from pathlib import Path
 
 import mujoco
 
-from mjlab.actuator import XmlActuatorCfg
+from bam.mjlab import BamActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 
 
@@ -13,7 +13,7 @@ from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 ROBOT_XML = (
     Path(__file__).resolve().parents[2]
     / "xmls"
-    / "open_duck_mini_v5.xml"
+    / "open_duck_mini_v6.xml"
 )
 
 assert ROBOT_XML.exists(), f"Robot MJCF not found: {ROBOT_XML}"
@@ -83,13 +83,24 @@ def get_spec() -> mujoco.MjSpec:
 
 
 # ============================================================
-# 4. ACTUATOR CONFIGURATION
+# 4. BAM ACTUATOR CONFIGURATION
 # ============================================================
+
+BAM_MOTOR_NAME = "feetech_sts3215_7_4V"
+BAM_MODEL_NAME = "m5"
+
+# Fixed command delay:
+# 10 physics steps x 0.0005 s = 0.005 s.
+COMMAND_DELAY_STEPS = 10
 
 ROBOT_ARTICULATION = EntityArticulationInfoCfg(
     actuators=(
-        XmlActuatorCfg(
+        BamActuatorCfg(
+            motor_name=BAM_MOTOR_NAME,
+            model=BAM_MODEL_NAME,
             target_names_expr=JOINT_NAMES,
+            delay_min_lag=COMMAND_DELAY_STEPS,
+            delay_max_lag=COMMAND_DELAY_STEPS,
         ),
     ),
 )
@@ -120,7 +131,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
         "R_ankle":     -0.349065850,
     },
 
-    joint_vel={".*": 0.0},
+    joint_vel={" .*".strip(): 0.0},
 )
 
 
@@ -129,7 +140,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
 # ============================================================
 
 def get_robot_cfg() -> EntityCfg:
-    """Return the Open Duck Mini V2 configuration."""
+    """Return the Open Duck Mini V6 configuration with BAM M5."""
 
     return EntityCfg(
         spec_fn=get_spec,
