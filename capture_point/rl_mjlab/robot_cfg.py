@@ -3,7 +3,7 @@ from pathlib import Path
 
 import mujoco
 
-from bam.mjlab import BamActuatorCfg
+from .bam_actuator import HomeBamActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 
 
@@ -100,7 +100,7 @@ COMMAND_DELAY_STEPS = 10
 
 ROBOT_ARTICULATION = EntityArticulationInfoCfg(
     actuators=(
-        BamActuatorCfg(
+        HomeBamActuatorCfg(
             motor_name=BAM_MOTOR_NAME,
             model=BAM_MODEL_NAME,
             target_names_expr=JOINT_NAMES,

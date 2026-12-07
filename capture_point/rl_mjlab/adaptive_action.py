@@ -155,7 +155,7 @@ class AdaptiveAction(ActionTerm):
         self._current_gain.copy_(output.cp_gain)
         self._applied_action.copy_(normalize_parameters(output.cp_gain, output.swing_height))
 
-        # Pass the compensated and clipped MB command directly to actuators.
+        # Pass the clipped Model-Based position target to BAM.
         self._q_cmd.copy_(output.q_cmd)
 
     @torch.no_grad()

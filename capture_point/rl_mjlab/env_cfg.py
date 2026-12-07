@@ -1,6 +1,7 @@
 import math
 
 from bam.mjlab import bam_init
+from .bam_actuator import reset_robot_to_home
 
 from mjlab.envs import ManagerBasedRlEnvCfg, mdp
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
@@ -231,7 +232,7 @@ def get_event_cfg():
         ),
 
         "reset_scene_to_default": EventTermCfg(
-            func=mdp.reset_scene_to_default,
+            func=reset_robot_to_home,
             mode="reset",
         ),
     }

@@ -43,7 +43,7 @@ class PlayPolicy:
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Evaluate Open Duck Mini V2 adaptive controller.")
+    parser = argparse.ArgumentParser(description="Evaluate Open Duck Mini V6 + BAM M5 adaptive controller.")
     parser.add_argument("--mode", choices=PLAY_MODES, default=DEFAULT_MODE)
     parser.add_argument("--checkpoint", default="latest")
     parser.add_argument("--vx", type=float, default=DEFAULT_VX)

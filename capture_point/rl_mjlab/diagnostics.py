@@ -314,7 +314,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
 class DiagnosticVecEnv(RslRlVecEnvWrapper):
     """Intercept the existing rollout/evaluation transition without changing it.
 
-    In RSL-RL 5.5.2, PPO.act(obs) sets the Gaussian distribution, then the
+    In RSL-RL 5.4.2, PPO.act(obs) sets the Gaussian distribution, then the
     runner immediately calls env.step(actions). Read those exact distribution
     values before stepping; never call the Actor again for logging.
     """
