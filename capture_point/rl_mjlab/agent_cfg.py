@@ -2,8 +2,8 @@ from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 # 1. Networks.
-ACTOR_HIDDEN_DIMS = (64, 32)
-CRITIC_HIDDEN_DIMS = (64, 32)
+ACTOR_HIDDEN_DIMS = (128, 128, 64)
+CRITIC_HIDDEN_DIMS = (128, 128, 64)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
 INITIAL_NOISE_STD = 0.3
