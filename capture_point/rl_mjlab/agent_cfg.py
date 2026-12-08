@@ -2,7 +2,7 @@ from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 # 1. Networks.
-ACTOR_HIDDEN_DIMS = (128, 128, 64)
+ACTOR_HIDDEN_DIMS = (64, 64, 32)
 CRITIC_HIDDEN_DIMS = (128, 128, 64)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
@@ -34,7 +34,7 @@ RUN_NAME = "adaptive_cp_swing_ppo_64_64_32"
 def get_actor_cfg():
     return RslRlModelCfg(
         class_name="MLPModel",
-        hidden_dims=(64, 64, 32),
+        hidden_dims=ACTOR_HIDDEN_DIMS,
         activation=ACTIVATION,
         obs_normalization=OBS_NORMALIZATION,
         distribution_cfg={
