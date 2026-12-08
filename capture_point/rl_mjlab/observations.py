@@ -54,13 +54,15 @@ def reference_foot_positions(
     )
 
 
-def previous_applied_action(
+def previous_requested_action(
     env: ModelBasedEnv,
 ) -> torch.Tensor:
 
-    # At observation time t_k, applied_action
-    # stores the parameters applied at t_(k-1).
+    # At observation time t_k, requested_action stores
+    # the bounded policy action generated at t_(k-1).
+    #
+    # Action after tanh, before parameter mapping.
 
     return env.action_manager.get_term(
         "adaptive_action"
-    ).applied_action
+    ).requested_action

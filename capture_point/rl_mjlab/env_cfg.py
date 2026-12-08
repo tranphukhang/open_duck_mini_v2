@@ -49,7 +49,7 @@ from .observations import (
     planned_footholds,
     actual_foot_positions,
     reference_foot_positions,
-    previous_applied_action,
+    previous_requested_action,
 )
 
 from .rewards import (
@@ -106,7 +106,7 @@ OBS_DIM = (
     + 4                   # Planned footholds
     + 6                   # Actual foot positions
     + 6                   # Reference foot positions
-    + ACTION_DIM          # Previous applied action
+    + ACTION_DIM          # Previous requested action
 )
 
 CRITIC_OBS_DIM = OBS_DIM
@@ -393,9 +393,10 @@ def get_observation_terms():
             func=reference_foot_positions,
         ),
 
-        # 11. Previous applied action: 3D
-        "previous_applied_action": ObservationTermCfg(
-            func=previous_applied_action,
+        # 11. Previous requested action: 3D
+        # Action after tanh, before parameter mapping.
+        "previous_requested_action": ObservationTermCfg(
+            func=previous_requested_action,
         ),
     }
 
