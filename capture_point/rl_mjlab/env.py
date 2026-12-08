@@ -398,44 +398,18 @@ class ModelBasedEnv(ManagerBasedRlEnv):
 
 
 def validate_policy_env(env):
+    from .env_cfg import OBS_DIM, CRITIC_OBS_DIM, ACTION_DIM
 
-    from .env_cfg import (
-        OBS_DIM,
-        CRITIC_OBS_DIM,
-        ACTION_DIM,
-    )
-
-    dims = (
-        env.observation_manager.group_obs_dim
-    )
-
+    if env.manual_commands or not env.cfg.auto_reset:
+        raise RuntimeError("Policy mode requires automatic commands and reset.")
+    dims = env.observation_manager.group_obs_dim
     policy_dim = dims.get("policy")
-
-    action_dim = (
-        env.action_manager.total_action_dim
-    )
-
-    if (
-        policy_dim != (OBS_DIM,)
-
-        or CRITIC_OBS_DIM != OBS_DIM
-
-        or "privileged" in dims
-
-        or action_dim != ACTION_DIM
-    ):
+    critic_dim = dims.get("critic")
+    action_dim = env.action_manager.total_action_dim
+    if (policy_dim != (OBS_DIM,) or critic_dim != (CRITIC_OBS_DIM,)
+            or action_dim != ACTION_DIM or set(dims) != {"policy", "critic"}):
         raise RuntimeError(
-            "Invalid symmetric Actor-Critic dimensions: "
-            f"policy={policy_dim}, "
-            f"critic={CRITIC_OBS_DIM}, "
-            f"action={action_dim}, "
+            "Invalid asymmetric Actor-Critic dimensions: "
+            f"policy={policy_dim}, critic={critic_dim}, action={action_dim}, "
             f"groups={tuple(dims.keys())}"
-        )
-
-    if (
-        env.manual_commands
-        or not env.cfg.auto_reset
-    ):
-        raise RuntimeError(
-            "Policy mode requires automatic commands and reset."
         )

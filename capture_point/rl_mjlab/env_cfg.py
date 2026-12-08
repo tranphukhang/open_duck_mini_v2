@@ -44,23 +44,21 @@ from .velocity_command import SmoothVelocityCommandCfg
 
 from .observations import (
     FOOT_CONTACT_SENSOR_NAME,
+    dcm_error,
     velocity_command,
-    swing_phase,
-    planned_footholds,
     actual_foot_positions,
-    reference_foot_positions,
+    gait_phase,
     previous_requested_action,
+    applied_swing_height,
+    actual_foot_contacts,
+    reference_foot_contacts,
 )
 
 from .rewards import (
     tracking_lin_vel,
-    tracking_ang_vel_z,
-    tracking_height,
-    lin_vel_z,
-    ang_vel_xy,
-    joint_vel_l2,
+    gait_contact_matching,
     action_rate_l2,
-    feet_slide,
+    termination_penalty,
 )
 
 from .terminations import invalid_model_based
@@ -96,20 +94,10 @@ WZ_RANGE = (0.0, 0.0)
 # ==========================================================
 
 OBS_DIM = (
-    3                     # Projected gravity
-    + 3                   # Base linear velocity
-    + 3                   # Base angular velocity
-    + 2                   # Velocity commands
-    + len(JOINT_NAMES)    # Joint positions
-    + len(JOINT_NAMES)    # Joint velocities
-    + 2                   # Swing phase
-    + 4                   # Planned footholds
-    + 6                   # Actual foot positions
-    + 6                   # Reference foot positions
-    + ACTION_DIM          # Previous requested action
-)
+    2 + 1 + 3 + 3 + 3 + 6 + 2 + ACTION_DIM + 1
+)  # 24D: common Actor observations
 
-CRITIC_OBS_DIM = OBS_DIM
+CRITIC_OBS_DIM = OBS_DIM + 2 + 2  # 28D: actual + reference contacts
 
 
 # ==========================================================
@@ -119,32 +107,16 @@ CRITIC_OBS_DIM = OBS_DIM
 # Linear velocity tracking.
 TRACKING_VEL_STD = 0.1
 
-# Angular velocity tracking.
-TRACKING_ANG_VEL_STD = 0.5
-REFERENCE_YAW_RATE = 0.0
-
-# Height tracking.
-TRACKING_HEIGHT_STD = 0.05
-REFERENCE_BASE_HEIGHT = 0.275
-
 # Termination.
 MAX_BODY_TILT_DEG = 60.0
 
 
 # Fixed reward weights.
 REWARD_WEIGHTS = {
-
-    # Positive rewards.
     "tracking_lin_vel": 1.0,
-    "tracking_ang_vel_z": 0.5,
-    "tracking_height": 0.1,
-
-    # Penalties.
-    "lin_vel_z": -0.1,
-    "ang_vel_xy": -0.01,
-    "joint_vel_l2": -0.00025,
+    "gait_contact_matching": 0.5,
     "action_rate_l2": -0.005,
-    "feet_slide": -0.5,
+    "termination_penalty": -10.0,
 }
 
 
@@ -318,102 +290,39 @@ def get_action_cfg():
 # 12. OBSERVATION CONFIGURATION
 # ==========================================================
 
-def joint_asset():
-
-    return SceneEntityCfg(
-        name=ROBOT_NAME,
-        joint_names=JOINT_NAMES,
-        preserve_order=True,
-    )
 
 
 def get_observation_terms():
-
     return {
-
-        # 1. Projected gravity: 3D
-        "projected_gravity": ObservationTermCfg(
-            func=mdp.projected_gravity,
-        ),
-
-        # 2. Base linear velocity: 3D
-        "base_lin_vel": ObservationTermCfg(
-            func=mdp.base_lin_vel,
-        ),
-
-        # 3. Base angular velocity: 3D
+        "dcm_error": ObservationTermCfg(func=dcm_error),
+        "velocity_command": ObservationTermCfg(func=velocity_command),
+        "base_lin_vel": ObservationTermCfg(func=mdp.base_lin_vel),
         "base_ang_vel": ObservationTermCfg(
             func=mdp.builtin_sensor,
-            params={
-                "sensor_name": (
-                    f"{ROBOT_NAME}/imu_ang_vel"
-                ),
-            },
+            params={"sensor_name": f"{ROBOT_NAME}/imu_ang_vel"},
         ),
-
-        # 4. Velocity commands: 2D
-        "velocity_command": ObservationTermCfg(
-            func=velocity_command,
-        ),
-
-        # 5. Joint positions: 10D
-        "joint_pos": ObservationTermCfg(
-            func=mdp.joint_pos_rel,
-            params={
-                "biased": False,
-                "asset_cfg": joint_asset(),
-            },
-        ),
-
-        # 6. Joint velocities: 10D
-        "joint_vel": ObservationTermCfg(
-            func=mdp.joint_vel_rel,
-            params={
-                "asset_cfg": joint_asset(),
-            },
-        ),
-
-        # 7. Swing phase: 2D
-        "swing_phase": ObservationTermCfg(
-            func=swing_phase,
-        ),
-
-        # 8. Planned footholds: 4D
-        "planned_footholds": ObservationTermCfg(
-            func=planned_footholds,
-        ),
-
-        # 9. Actual foot positions: 6D
-        "actual_foot_positions": ObservationTermCfg(
-            func=actual_foot_positions,
-        ),
-
-        # 10. Reference foot positions: 6D
-        "reference_foot_positions": ObservationTermCfg(
-            func=reference_foot_positions,
-        ),
-
-        # 11. Previous requested action: 3D
-        # Action after tanh, before parameter mapping.
-        "previous_requested_action": ObservationTermCfg(
-            func=previous_requested_action,
-        ),
+        "projected_gravity": ObservationTermCfg(func=mdp.projected_gravity),
+        "actual_foot_positions": ObservationTermCfg(func=actual_foot_positions),
+        "gait_phase": ObservationTermCfg(func=gait_phase),
+        "previous_requested_action": ObservationTermCfg(func=previous_requested_action),
+        "applied_swing_height": ObservationTermCfg(func=applied_swing_height),
     }
 
 
 def get_observation_cfg(manual_commands=False):
-
     if manual_commands:
         return {}
-
-    # Symmetric Actor-Critic.
-    # Both networks receive the same 52D policy observation.
-
+    critic_terms = get_observation_terms()
+    critic_terms.update({
+        "actual_foot_contacts": ObservationTermCfg(func=actual_foot_contacts),
+        "reference_foot_contacts": ObservationTermCfg(func=reference_foot_contacts),
+    })
     return {
         "policy": ObservationGroupCfg(
-            terms=get_observation_terms(),
-            concatenate_terms=True,
-            enable_corruption=False,
+            terms=get_observation_terms(), concatenate_terms=True, enable_corruption=False,
+        ),
+        "critic": ObservationGroupCfg(
+            terms=critic_terms, concatenate_terms=True, enable_corruption=False,
         ),
     }
 
@@ -422,95 +331,23 @@ def get_observation_cfg(manual_commands=False):
 # 13. REWARD CONFIGURATION
 # ==========================================================
 
-def foot_asset():
-
-    return SceneEntityCfg(
-        name=ROBOT_NAME,
-        site_names=FOOT_SITE_NAMES,
-        preserve_order=True,
-    )
 
 
 def get_reward_cfg():
-
-    terms = {
-
-        # --------------------------------------------------
-        # POSITIVE REWARDS
-        # --------------------------------------------------
-
-        # 1. Tracking linear velocity XY.
-        "tracking_lin_vel": (
-            tracking_lin_vel,
-            {
-                "std": TRACKING_VEL_STD,
-            },
-        ),
-
-        # 2. Tracking angular velocity Z.
-        "tracking_ang_vel_z": (
-            tracking_ang_vel_z,
-            {
-                "std": TRACKING_ANG_VEL_STD,
-                "reference": REFERENCE_YAW_RATE,
-            },
-        ),
-
-        # 3. Tracking height.
-        "tracking_height": (
-            tracking_height,
-            {
-                "std": TRACKING_HEIGHT_STD,
-                "reference_height": REFERENCE_BASE_HEIGHT,
-            },
-        ),
-
-        # --------------------------------------------------
-        # PENALTIES
-        # --------------------------------------------------
-
-        # 4. Linear velocity Z.
-        "lin_vel_z": (
-            lin_vel_z,
-            {},
-        ),
-
-        # 5. Angular velocity XY.
-        "ang_vel_xy": (
-            ang_vel_xy,
-            {},
-        ),
-
-        # 6. Joint velocity.
-        "joint_vel_l2": (
-            joint_vel_l2,
-            {},
-        ),
-
-        # 7. Action smoothness.
-        # Computed after tanh, before parameter mapping.
-        "action_rate_l2": (
-            action_rate_l2,
-            {},
-        ),
-
-        # 8. Feet slide.
-        # Actual foot velocity during ground contact.
-        "feet_slide": (
-            feet_slide,
-            {
-                "asset_cfg": foot_asset(),
-            },
-        ),
-    }
-
     return {
-        name: RewardTermCfg(
-            func=func,
-            weight=REWARD_WEIGHTS[name],
-            params=params,
-        )
-        for name, (func, params) in terms.items()
+        "tracking_lin_vel": RewardTermCfg(
+            func=tracking_lin_vel, weight=REWARD_WEIGHTS["tracking_lin_vel"],
+            params={"std": TRACKING_VEL_STD},
+        ),
+        "gait_contact_matching": RewardTermCfg(
+            func=gait_contact_matching, weight=REWARD_WEIGHTS["gait_contact_matching"],
+        ),
+        "action_rate_l2": RewardTermCfg(
+            func=action_rate_l2, weight=REWARD_WEIGHTS["action_rate_l2"],
+        ),
+        "termination_penalty": RewardTermCfg(
+            func=termination_penalty, weight=REWARD_WEIGHTS["termination_penalty"],
+        ),
     }
 
 

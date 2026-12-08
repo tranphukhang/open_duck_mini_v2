@@ -21,6 +21,7 @@ from .env_cfg import (
     get_env_cfg,
     CONTROL_DT,
     OBS_DIM,
+    CRITIC_OBS_DIM,
     ACTION_DIM,
     VX_RANGE,
 )
@@ -317,27 +318,13 @@ def load_actor(
 
 
 def validate_observation(obs):
-
-    policy_obs = obs["policy"]
-
-    expected_shape = (
-        NUM_ENVS,
-        OBS_DIM,
-    )
-
-    if policy_obs.shape != expected_shape:
-
-        raise RuntimeError(
-            f"Invalid policy observation shape: "
-            f"expected {expected_shape}, "
-            f"got {tuple(policy_obs.shape)}"
-        )
-
-    if not torch.isfinite(policy_obs).all():
-
-        raise FloatingPointError(
-            "Policy observation contains NaN/Inf."
-        )
+    for name, dim in (("policy", OBS_DIM), ("critic", CRITIC_OBS_DIM)):
+        value = obs[name]
+        expected = (NUM_ENVS, dim)
+        if value.shape != expected:
+            raise RuntimeError(f"Invalid {name} observation shape: expected {expected}, got {tuple(value.shape)}")
+        if not torch.isfinite(value).all():
+            raise FloatingPointError(f"{name} observation contains NaN/Inf.")
 
 
 @torch.no_grad()
@@ -438,12 +425,10 @@ def run_headless(
             output.swing_started.sum().item()
         )
 
-        # Symmetric Actor-Critic:
-        # only the policy observation group exists.
+        # Asymmetric Actor-Critic: validate both groups.
 
-        finite &= torch.isfinite(
-            obs["policy"]
-        ).all()
+        finite &= torch.isfinite(obs["policy"]).all()
+        finite &= torch.isfinite(obs["critic"]).all()
 
         finite &= torch.isfinite(
             reward

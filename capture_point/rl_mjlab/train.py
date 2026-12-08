@@ -174,7 +174,7 @@ def main():
     print(f"Actor observations: {OBS_DIM}")
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 
-    print("Observation mode: Symmetric Actor-Critic")
+    print("Observation mode: Asymmetric Actor-Critic")
 
     print(
         f"Actor hidden layers: "
@@ -192,8 +192,8 @@ def main():
     )
 
     print(
-        "Rate penalty: squared change of applied CP gains "
-        "(no height rate penalty)"
+        "Rate penalty: squared change of requested actions "
+        "(all 3 actions after tanh)"
     )
 
     print(
@@ -265,33 +265,19 @@ def main():
 
         obs = wrapped.get_observations()
 
-        policy_obs = obs["policy"]
+        for name, dim in (("policy", OBS_DIM), ("critic", CRITIC_OBS_DIM)):
+            group_obs = obs[name]
+            expected_shape = (args.num_envs, dim)
+            if group_obs.shape != expected_shape:
+                raise RuntimeError(
+                    f"Invalid {name} observation shape: expected {expected_shape}, got {tuple(group_obs.shape)}"
+                )
+            if not torch.isfinite(group_obs).all():
+                raise RuntimeError(f"Initial {name} observation contains NaN/Inf.")
+            print(f"Initial {name} observation: {tuple(group_obs.shape)}")
 
-        expected_shape = (
-            args.num_envs,
-            OBS_DIM,
-        )
-
-        if policy_obs.shape != expected_shape:
-            raise RuntimeError(
-                f"Invalid initial observation shape: "
-                f"expected {expected_shape}, "
-                f"got {tuple(policy_obs.shape)}"
-            )
-
-        if not torch.isfinite(policy_obs).all():
-            raise RuntimeError(
-                "Initial policy observation "
-                "contains NaN/Inf."
-            )
-
-        print(
-            f"Initial policy observation: "
-            f"{tuple(policy_obs.shape)}"
-        )
-
-        # Actor and Critic both use the same policy group.
-
+        if not torch.equal(obs["policy"], obs["critic"][:, :OBS_DIM]):
+            raise RuntimeError("Actor and Critic common observations differ.")
         runner = MjlabOnPolicyRunner(
             wrapped,
             asdict(agent),
@@ -307,7 +293,7 @@ def main():
 
         if args.resume is not None:
 
-            # Checkpoint must match the current 52D
+            # Checkpoint must match the current asymmetric
             # observation and network architecture.
 
             infos = runner.load(

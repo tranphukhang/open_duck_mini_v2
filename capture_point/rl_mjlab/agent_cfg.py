@@ -2,8 +2,8 @@ from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 # 1. Networks.
-ACTOR_HIDDEN_DIMS = (512, 256, 128)
-CRITIC_HIDDEN_DIMS = (512, 256, 128)
+ACTOR_HIDDEN_DIMS = (64, 32)
+CRITIC_HIDDEN_DIMS = (64, 32)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
 INITIAL_NOISE_STD = 0.3
@@ -85,7 +85,7 @@ def get_ppo_cfg():
         num_steps_per_env=NUM_STEPS_PER_ENV,
         max_iterations=MAX_ITERATIONS,
         save_interval=SAVE_INTERVAL,
-        obs_groups={"actor": ("policy",), "critic": ("policy",)},
+        obs_groups={"actor": ("policy",), "critic": ("critic",)},
         clip_actions=None,
         experiment_name=EXPERIMENT_NAME,
         run_name=RUN_NAME,
