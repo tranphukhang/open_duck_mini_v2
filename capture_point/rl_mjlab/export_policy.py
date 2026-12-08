@@ -66,7 +66,12 @@ class ExportActor(nn.Module):
         super().__init__()
         # The RSL-RL export interface copies the trained normalizer and MLP.
         if callable(getattr(actor, "as_onnx", None)):
-            self.core = actor.as_onnx()
+            # RSL-RL versions differ: some require the verbose argument.
+            export_fn = actor.as_onnx
+            if "verbose" in inspect.signature(export_fn).parameters:
+                self.core = export_fn(verbose=False)
+            else:
+                self.core = export_fn()
         else:
             # Compatibility with earlier MLPModel versions: only plain Gaussian
             # is supported by this fallback. The parity test below is mandatory.
