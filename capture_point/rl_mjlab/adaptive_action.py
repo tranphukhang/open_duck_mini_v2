@@ -19,12 +19,12 @@ if TYPE_CHECKING:
 ACTION_DIM = 3
 
 CP_GAIN_NOMINAL = (0.3, 0.3)
-CP_GAIN_MIN = (0.0, 0.0)
-CP_GAIN_MAX = (2.0, 2.0)
+CP_GAIN_MIN = (0.1, 0.1)
+CP_GAIN_MAX = (0.5, 0.5)
 
 SWING_HEIGHT_NOMINAL = 0.010
-SWING_HEIGHT_MIN = 0.0
-SWING_HEIGHT_MAX = 0.03
+SWING_HEIGHT_MIN = 0.005
+SWING_HEIGHT_MAX = 0.02
 
 
 # ==========================================================
