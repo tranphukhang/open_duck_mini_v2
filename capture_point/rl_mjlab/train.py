@@ -76,6 +76,12 @@ def parse_args():
         default=Path(DEFAULT_LOG_ROOT),
     )
 
+    parser.add_argument(
+        "--terrain",
+        choices=("flat", "rough", "mixed"),
+        default="mixed",
+    )
+
     args = parser.parse_args()
 
     if args.num_envs < 1 or args.max_iterations < 1:
@@ -115,6 +121,7 @@ def main():
 
     cfg = get_env_cfg(
         num_envs=args.num_envs,
+        terrain_mode=args.terrain,
     )
 
     cfg.seed = args.seed
@@ -171,6 +178,7 @@ def main():
         f"vx range: {VX_RANGE}"
     )
 
+    print(f"Terrain: {args.terrain}")
     print(f"Actor observations: {OBS_DIM}")
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 

@@ -46,7 +46,6 @@ class WalkingDiagnostics:
                 raise RuntimeError(f"Cannot resolve foot sensor: {geom_name}")
             self.foot_ids.append(matches[0])
         self.site_ids = [int(model.site(f"{ROBOT_NAME}/{name}").id) for name in FOOT_SITE_NAMES]
-        self.floor_geom_id = int(model.geom("terrain").id)
 
     def read_com(self):
         return to_numpy(self.com_sensor.data[0])
@@ -62,7 +61,9 @@ class WalkingDiagnostics:
         data = self.env.sim.data
         sites = to_numpy(data.site_xpos[0, self.site_ids, :]).astype(np.float64)
         rotations = to_numpy(data.site_xmat[0, self.site_ids]).reshape(2, 3, 3)
-        floor_z = float(data.geom_xpos[0, self.floor_geom_id, 2].item())
+        # Nominal support plane for ZMP visualization, not local hfield height.
+        # Read it dynamically because mixed terrain may change on reset.
+        floor_z = float(self.env.scene.env_origins[0, 2].item())
         finite = (np.isfinite(force).all(axis=-1) & np.isfinite(torque).all(axis=-1)
                   & np.isfinite(pos).all(axis=-1))
         if np.any(found & ~finite):

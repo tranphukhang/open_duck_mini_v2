@@ -158,6 +158,12 @@ def parse_args():
         action="store_true",
     )
 
+    parser.add_argument(
+        "--terrain",
+        choices=("flat", "rough", "mixed"),
+        default="flat",
+    )
+
     args = parser.parse_args()
 
     if not VX_RANGE[0] <= args.vx <= VX_RANGE[1]:
@@ -252,10 +258,12 @@ def get_evaluation_cfg(
     vx,
     seed,
     enable_visualization,
+    terrain_mode="flat",
 ):
 
     cfg = get_env_cfg(
         num_envs=NUM_ENVS,
+        terrain_mode=terrain_mode,
     )
 
     cfg.seed = seed
@@ -580,10 +588,12 @@ def main():
         args.vx,
         args.seed,
         not args.headless,
+        terrain_mode=args.terrain,
     )
 
     print(
         f"Mode: {args.mode} | "
+        f"Terrain: {args.terrain} | "
         f"vx: {args.vx} | "
         f"duration: {args.duration} | "
         f"seed: {args.seed}"
@@ -607,7 +617,7 @@ def main():
 
         output_dir = (
             Path(DEFAULT_EVAL_ROOT)
-            / f"{stamp}_{args.mode}"
+            / f"{stamp}_{args.mode}_{args.terrain}"
         )
 
     output_dir = (

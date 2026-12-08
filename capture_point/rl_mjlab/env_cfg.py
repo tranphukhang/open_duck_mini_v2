@@ -1,7 +1,6 @@
 import math
 
 from bam.mjlab import bam_init
-from .bam_actuator import reset_robot_to_home
 
 from mjlab.envs import ManagerBasedRlEnvCfg, mdp
 
@@ -18,8 +17,12 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.scene import SceneCfg
 from mjlab.sensor import ContactSensorCfg, ContactMatch
 from mjlab.sim import MujocoCfg, SimulationCfg
-from mjlab.terrains import TerrainEntityCfg
-from mjlab.utils.spec_config import GeomCfg
+from .terrain_cfg import (
+    GROUND_FRICTION,
+    get_terrain_cfg,
+    reset_robot_on_terrain,
+    out_of_terrain_patch,
+)
 
 from .robot_cfg import (
     ROBOT_NAME,
@@ -78,7 +81,6 @@ CONTROL_FREQ = 1.0 / CONTROL_DT
 EPISODE_LENGTH_S = 15.0
 ENV_SPACING = 2.0
 
-GROUND_FRICTION = 0.6
 
 
 # ==========================================================
@@ -161,27 +163,7 @@ def get_sim_cfg():
 # 6. TERRAIN CONFIGURATION
 # ==========================================================
 
-def get_terrain_cfg():
-
-    return TerrainEntityCfg(
-        terrain_type="plane",
-
-        geoms=(
-            GeomCfg(
-                geom_names_expr=(r"^terrain$",),
-                contype=1,
-                conaffinity=1,
-                condim=3,
-                priority=1,
-
-                friction=(
-                    GROUND_FRICTION,
-                    0.005,
-                    0.0001,
-                ),
-            ),
-        ),
-    )
+# Terrain configuration is defined in terrain_cfg.py.
 
 
 # ==========================================================
@@ -219,13 +201,14 @@ def get_scene_cfg(
     num_envs=1,
     env_spacing=ENV_SPACING,
     enable_contact=True,
+    terrain_mode="flat",
 ):
 
     return SceneCfg(
         num_envs=num_envs,
         env_spacing=env_spacing,
 
-        terrain=get_terrain_cfg(),
+        terrain=get_terrain_cfg(terrain_mode),
 
         entities={
             ROBOT_NAME: get_robot_cfg(),
@@ -243,7 +226,7 @@ def get_scene_cfg(
 # 9. EVENT CONFIGURATION
 # ==========================================================
 
-def get_event_cfg():
+def get_event_cfg(terrain_mode="flat"):
 
     return {
         "bam_init": EventTermCfg(
@@ -252,8 +235,9 @@ def get_event_cfg():
         ),
 
         "reset_scene_to_default": EventTermCfg(
-            func=reset_robot_to_home,
+            func=reset_robot_on_terrain,
             mode="reset",
+            params={"terrain_mode": terrain_mode},
         ),
     }
 
@@ -456,9 +440,9 @@ def get_reward_cfg():
 # 14. TERMINATION CONFIGURATION
 # ==========================================================
 
-def get_termination_cfg():
+def get_termination_cfg(terrain_mode="flat"):
 
-    return {
+    terms = {
 
         "bad_orientation": TerminationTermCfg(
             func=mdp.bad_orientation,
@@ -488,6 +472,14 @@ def get_termination_cfg():
         ),
     }
 
+    if terrain_mode != "flat":
+        terms["out_of_terrain_patch"] = TerminationTermCfg(
+            func=out_of_terrain_patch,
+            time_out=False,
+        )
+
+    return terms
+
 
 # ==========================================================
 # 15. ENVIRONMENT CONFIGURATION
@@ -497,6 +489,7 @@ def get_env_cfg(
     num_envs=1,
     env_spacing=ENV_SPACING,
     manual_commands=False,
+    terrain_mode="flat",
 ):
 
     return ManagerBasedRlEnvCfg(
@@ -505,6 +498,7 @@ def get_env_cfg(
             num_envs=num_envs,
             env_spacing=env_spacing,
             enable_contact=not manual_commands,
+            terrain_mode=terrain_mode,
         ),
 
         sim=get_sim_cfg(),
@@ -515,7 +509,7 @@ def get_env_cfg(
         is_finite_horizon=False,
         scale_rewards_by_dt=True,
 
-        events=get_event_cfg(),
+        events=get_event_cfg(terrain_mode),
 
         observations=get_observation_cfg(
             manual_commands=manual_commands,
@@ -540,7 +534,7 @@ def get_env_cfg(
         terminations=(
             {}
             if manual_commands
-            else get_termination_cfg()
+            else get_termination_cfg(terrain_mode)
         ),
 
         curriculum={},
