@@ -25,6 +25,7 @@ from .robot_cfg import (
     ROBOT_NAME,
     JOINT_NAMES,
     FOOT_GEOM_NAMES,
+    FOOT_SITE_NAMES,
     get_robot_cfg,
 )
 
@@ -53,10 +54,13 @@ from .observations import (
 
 from .rewards import (
     tracking_lin_vel,
+    tracking_ang_vel_z,
+    tracking_height,
+    lin_vel_z,
     ang_vel_xy,
-    ang_vel_z,
-    joint_torques_l2,
-    gain_rate_l2,
+    joint_vel_l2,
+    action_rate_l2,
+    feet_slide,
 )
 
 from .terminations import invalid_model_based
@@ -72,7 +76,7 @@ DECIMATION = 40
 CONTROL_DT = PHYSICS_DT * DECIMATION
 CONTROL_FREQ = 1.0 / CONTROL_DT
 
-EPISODE_LENGTH_S = 20.0
+EPISODE_LENGTH_S = 15.0
 ENV_SPACING = 2.0
 
 GROUND_FRICTION = 0.6
@@ -82,7 +86,7 @@ GROUND_FRICTION = 0.6
 # 2. VELOCITY COMMANDS
 # ==========================================================
 
-VX_RANGE = (-0.1, 0.2)
+VX_RANGE = (-0.2, 0.2)
 VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
 
@@ -112,17 +116,35 @@ CRITIC_OBS_DIM = OBS_DIM
 # 4. REWARD AND TERMINATION PARAMETERS
 # ==========================================================
 
+# Linear velocity tracking.
 TRACKING_VEL_STD = 0.1
+
+# Angular velocity tracking.
+TRACKING_ANG_VEL_STD = 0.5
+REFERENCE_YAW_RATE = 0.0
+
+# Height tracking.
+TRACKING_HEIGHT_STD = 0.05
+REFERENCE_BASE_HEIGHT = 0.275
+
+# Termination.
 MAX_BODY_TILT_DEG = 60.0
 
+
+# Fixed reward weights.
 REWARD_WEIGHTS = {
+
+    # Positive rewards.
     "tracking_lin_vel": 1.0,
-    "flat_orientation": -1.0,
-    "ang_vel_xy": -0.05,
-    "ang_vel_z": -0.05,
-    "joint_torques_l2": -0.0005,
-    "gain_rate_l2": -0.002,
-    "termination": -10.0,
+    "tracking_ang_vel_z": 0.5,
+    "tracking_height": 0.1,
+
+    # Penalties.
+    "lin_vel_z": -0.1,
+    "ang_vel_xy": -0.01,
+    "joint_vel_l2": -0.00025,
+    "action_rate_l2": -0.005,
+    "feet_slide": -0.5,
 }
 
 
@@ -399,46 +421,85 @@ def get_observation_cfg(manual_commands=False):
 # 13. REWARD CONFIGURATION
 # ==========================================================
 
+def foot_asset():
+
+    return SceneEntityCfg(
+        name=ROBOT_NAME,
+        site_names=FOOT_SITE_NAMES,
+        preserve_order=True,
+    )
+
+
 def get_reward_cfg():
 
     terms = {
+
+        # --------------------------------------------------
+        # POSITIVE REWARDS
+        # --------------------------------------------------
+
+        # 1. Tracking linear velocity XY.
         "tracking_lin_vel": (
             tracking_lin_vel,
-            {"std": TRACKING_VEL_STD},
-        ),
-
-        "flat_orientation": (
-            mdp.flat_orientation_l2,
             {
-                "asset_cfg": SceneEntityCfg(
-                    name=ROBOT_NAME,
-                ),
+                "std": TRACKING_VEL_STD,
             },
         ),
 
+        # 2. Tracking angular velocity Z.
+        "tracking_ang_vel_z": (
+            tracking_ang_vel_z,
+            {
+                "std": TRACKING_ANG_VEL_STD,
+                "reference": REFERENCE_YAW_RATE,
+            },
+        ),
+
+        # 3. Tracking height.
+        "tracking_height": (
+            tracking_height,
+            {
+                "std": TRACKING_HEIGHT_STD,
+                "reference_height": REFERENCE_BASE_HEIGHT,
+            },
+        ),
+
+        # --------------------------------------------------
+        # PENALTIES
+        # --------------------------------------------------
+
+        # 4. Linear velocity Z.
+        "lin_vel_z": (
+            lin_vel_z,
+            {},
+        ),
+
+        # 5. Angular velocity XY.
         "ang_vel_xy": (
             ang_vel_xy,
             {},
         ),
 
-        "ang_vel_z": (
-            ang_vel_z,
+        # 6. Joint velocity.
+        "joint_vel_l2": (
+            joint_vel_l2,
             {},
         ),
 
-        "joint_torques_l2": (
-            joint_torques_l2,
+        # 7. Action smoothness.
+        # Computed after tanh, before parameter mapping.
+        "action_rate_l2": (
+            action_rate_l2,
             {},
         ),
 
-        "gain_rate_l2": (
-            gain_rate_l2,
-            {},
-        ),
-
-        "termination": (
-            mdp.is_terminated,
-            {},
+        # 8. Feet slide.
+        # Actual foot velocity during ground contact.
+        "feet_slide": (
+            feet_slide,
+            {
+                "asset_cfg": foot_asset(),
+            },
         ),
     }
 
@@ -459,6 +520,7 @@ def get_reward_cfg():
 def get_termination_cfg():
 
     return {
+
         "bad_orientation": TerminationTermCfg(
             func=mdp.bad_orientation,
 
