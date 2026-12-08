@@ -44,7 +44,7 @@ class WalkConfig:
 
     # CP landing correction and ZMP/LIPM-MPC; no direct MPC state feedback.
     step_gain: tuple[float, float] = (0.3, 0.3)
-    step_deadzone: tuple[float, float] = (0.005, 0.005)  # m, after CP gain
+    step_deadzone: tuple[float, float] = (0.001, 0.001)  # m, after CP gain
     step_limit: tuple[float, float] = (0.025, 0.02)
     min_step_width: float = 0.12
     q_zmp: float = 1.0
