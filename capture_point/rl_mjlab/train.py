@@ -79,7 +79,7 @@ def parse_args():
     parser.add_argument(
         "--terrain",
         choices=("flat", "rough", "mixed"),
-        default="mixed",
+        default="flat",
     )
 
     args = parser.parse_args()
