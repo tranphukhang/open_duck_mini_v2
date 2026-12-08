@@ -59,6 +59,7 @@ from .rewards import (
     gait_contact_matching,
     action_rate_l2,
     termination_penalty,
+    cp_step_limit,
 )
 
 from .terminations import invalid_model_based
@@ -94,10 +95,22 @@ WZ_RANGE = (0.0, 0.0)
 # ==========================================================
 
 OBS_DIM = (
-    2 + 1 + 3 + 3 + 3 + 6 + 2 + ACTION_DIM + 1
-)  # 24D: common Actor observations
+    2                 # DCM error XY
+    + 1               # Reference velocity X
+    + 3               # Base linear velocity
+    + 3               # Base angular velocity
+    + 3               # Projected gravity
+    + 6               # Actual foot positions
+    + 2               # Gait phase
+    + ACTION_DIM      # Previous requested action
+    + 1               # Applied swing height
+)
 
-CRITIC_OBS_DIM = OBS_DIM + 2 + 2  # 28D: actual + reference contacts
+CRITIC_OBS_DIM = (
+    OBS_DIM
+    + 2               # Actual foot contacts
+    + 2               # Reference foot contacts
+)
 
 
 # ==========================================================
@@ -113,10 +126,15 @@ MAX_BODY_TILT_DEG = 60.0
 
 # Fixed reward weights.
 REWARD_WEIGHTS = {
+
+    # Positive rewards.
     "tracking_lin_vel": 1.0,
-    "gait_contact_matching": 0.5,
+    "gait_contact_matching": 0.25,
+
+    # Penalties.
     "action_rate_l2": -0.005,
     "termination_penalty": -10.0,
+    "cp_step_limit": -0.1,
 }
 
 
@@ -290,39 +308,95 @@ def get_action_cfg():
 # 12. OBSERVATION CONFIGURATION
 # ==========================================================
 
-
-
 def get_observation_terms():
+
     return {
-        "dcm_error": ObservationTermCfg(func=dcm_error),
-        "velocity_command": ObservationTermCfg(func=velocity_command),
-        "base_lin_vel": ObservationTermCfg(func=mdp.base_lin_vel),
+
+        # 1. DCM error: 2D.
+        "dcm_error": ObservationTermCfg(
+            func=dcm_error,
+        ),
+
+        # 2. Velocity command: 1D.
+        "velocity_command": ObservationTermCfg(
+            func=velocity_command,
+        ),
+
+        # 3. Base linear velocity: 3D.
+        "base_lin_vel": ObservationTermCfg(
+            func=mdp.base_lin_vel,
+        ),
+
+        # 4. Base angular velocity: 3D.
         "base_ang_vel": ObservationTermCfg(
             func=mdp.builtin_sensor,
-            params={"sensor_name": f"{ROBOT_NAME}/imu_ang_vel"},
+            params={
+                "sensor_name": f"{ROBOT_NAME}/imu_ang_vel",
+            },
         ),
-        "projected_gravity": ObservationTermCfg(func=mdp.projected_gravity),
-        "actual_foot_positions": ObservationTermCfg(func=actual_foot_positions),
-        "gait_phase": ObservationTermCfg(func=gait_phase),
-        "previous_requested_action": ObservationTermCfg(func=previous_requested_action),
-        "applied_swing_height": ObservationTermCfg(func=applied_swing_height),
+
+        # 5. Projected gravity: 3D.
+        "projected_gravity": ObservationTermCfg(
+            func=mdp.projected_gravity,
+        ),
+
+        # 6. Actual foot positions: 6D.
+        "actual_foot_positions": ObservationTermCfg(
+            func=actual_foot_positions,
+        ),
+
+        # 7. Gait phase: 2D.
+        "gait_phase": ObservationTermCfg(
+            func=gait_phase,
+        ),
+
+        # 8. Previous requested action: 3D.
+        "previous_requested_action": ObservationTermCfg(
+            func=previous_requested_action,
+        ),
+
+        # 9. Applied swing height: 1D.
+        "applied_swing_height": ObservationTermCfg(
+            func=applied_swing_height,
+        ),
     }
 
 
 def get_observation_cfg(manual_commands=False):
+
     if manual_commands:
         return {}
+
+    # Critic receives all Actor observations
+    # and additional contact information.
+
     critic_terms = get_observation_terms()
+
     critic_terms.update({
-        "actual_foot_contacts": ObservationTermCfg(func=actual_foot_contacts),
-        "reference_foot_contacts": ObservationTermCfg(func=reference_foot_contacts),
-    })
-    return {
-        "policy": ObservationGroupCfg(
-            terms=get_observation_terms(), concatenate_terms=True, enable_corruption=False,
+
+        "actual_foot_contacts": ObservationTermCfg(
+            func=actual_foot_contacts,
         ),
+
+        "reference_foot_contacts": ObservationTermCfg(
+            func=reference_foot_contacts,
+        ),
+    })
+
+    return {
+
+        # Actor: 24D.
+        "policy": ObservationGroupCfg(
+            terms=get_observation_terms(),
+            concatenate_terms=True,
+            enable_corruption=False,
+        ),
+
+        # Critic: 28D.
         "critic": ObservationGroupCfg(
-            terms=critic_terms, concatenate_terms=True, enable_corruption=False,
+            terms=critic_terms,
+            concatenate_terms=True,
+            enable_corruption=False,
         ),
     }
 
@@ -331,22 +405,49 @@ def get_observation_cfg(manual_commands=False):
 # 13. REWARD CONFIGURATION
 # ==========================================================
 
-
-
 def get_reward_cfg():
+
     return {
+
+        # --------------------------------------------------
+        # POSITIVE REWARDS
+        # --------------------------------------------------
+
+        # 1. Linear velocity tracking.
         "tracking_lin_vel": RewardTermCfg(
-            func=tracking_lin_vel, weight=REWARD_WEIGHTS["tracking_lin_vel"],
-            params={"std": TRACKING_VEL_STD},
+            func=tracking_lin_vel,
+            weight=REWARD_WEIGHTS["tracking_lin_vel"],
+            params={
+                "std": TRACKING_VEL_STD,
+            },
         ),
+
+        # 2. Gait contact matching.
         "gait_contact_matching": RewardTermCfg(
-            func=gait_contact_matching, weight=REWARD_WEIGHTS["gait_contact_matching"],
+            func=gait_contact_matching,
+            weight=REWARD_WEIGHTS["gait_contact_matching"],
         ),
+
+        # --------------------------------------------------
+        # PENALTIES
+        # --------------------------------------------------
+
+        # 3. Action smoothness.
         "action_rate_l2": RewardTermCfg(
-            func=action_rate_l2, weight=REWARD_WEIGHTS["action_rate_l2"],
+            func=action_rate_l2,
+            weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
+
+        # 4. Failure termination.
         "termination_penalty": RewardTermCfg(
-            func=termination_penalty, weight=REWARD_WEIGHTS["termination_penalty"],
+            func=termination_penalty,
+            weight=REWARD_WEIGHTS["termination_penalty"],
+        ),
+
+        # 5. CP correction exceeding step limits.
+        "cp_step_limit": RewardTermCfg(
+            func=cp_step_limit,
+            weight=REWARD_WEIGHTS["cp_step_limit"],
         ),
     }
 
