@@ -95,8 +95,9 @@ class WalkOutput:
 
     # Adaptive parameters used by this command. No joint-space residual.
     cp_gain: torch.Tensor          # (B,2)
-    swing_height: torch.Tensor     # (B,), latched amplitude in m
+    swing_height: torch.Tensor     # (B,), applied amplitude in m
     swing_started: torch.Tensor    # (B,), planned DSP -> SSP transition
+    swing_height_update_allowed: torch.Tensor  # (B,), first half of SSP at t_(k+1)
 
 
 class WalkController:
@@ -557,11 +558,19 @@ class WalkController:
         stance_next = self.scheduler.stance_feet(j_next)
         _, ss_next = self.scheduler.phase_state(j_next, local_next)
         contact_next = self.scheduler.contact_state(stance_next, ss_next)
-        # Planned transition, not measured contact. The command targets
-        # t_(k+1), so latch before generating the FIRST SSP sample.
+        # Planned transition, not measured contact. Preserve SSP-entry
+        # diagnostics independently of the height-update window.
         swing_started = ss_next & (self.contact.all(dim=1) | (j_next != j_now))
+
+        # Update the height only for reference samples in the first half
+        # of SSP, i.e. 0 <= s_(k+1) < 0.5. Hold from apex onward
+        # and throughout DSP. Use the scheduler time tolerance to avoid
+        # admitting the apex sample due to float32 rounding.
+        apex_time = self.swing.ds_duration + 0.5 * self.swing.swing_duration
+        eps = 1e-3 * cfg.dt
+        swing_height_update_allowed = ss_next & (local_next + eps < apex_time)
         self.applied_swing_height.copy_(torch.where(
-            swing_started, requested_height, self.applied_swing_height))
+            swing_height_update_allowed, requested_height, self.applied_swing_height))
         feet_des, contact_next = self.swing.generate(
             footsteps, j_base, j_next, local_next, contact_next,
             swing_height=self.applied_swing_height,
@@ -624,4 +633,5 @@ class WalkController:
             cp_gain=self.applied_cp_gain.clone(),
             swing_height=self.applied_swing_height.clone(),
             swing_started=swing_started,
+            swing_height_update_allowed=swing_height_update_allowed,
         )
