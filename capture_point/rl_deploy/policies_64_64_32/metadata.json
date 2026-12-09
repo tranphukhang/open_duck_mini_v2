@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "checkpoint": {
+    "name": "model_299.pt",
+    "run": "2026-12-08_21-12-50_941962_adaptive_cp_swing_ppo_64_64_32",
+    "sha256": "6b4a7f0c2d35853dc711da7673a8e6d77d37c155ed9e1bc0739d7e9f21961e03"
+  },
+  "export_source": {
+    "commit": "b08715bc0b695288d4134cd127dbdf2d98b9f232",
+    "working_tree_dirty": false
+  },
+  "model": {
+    "filename": "actor.onnx",
+    "sha256": "7b3d8223cc7ae77c7019bf76b94da833c8c789bd00e2cdd83b655a09337177b9",
+    "opset": 13,
+    "ir_version": 7,
+    "precision": "float32",
+    "deterministic": true,
+    "normalization_in_graph": true,
+    "tanh_in_graph": true,
+    "input": {
+      "name": "observation",
+      "shape": [
+        1,
+        24
+      ],
+      "dtype": "float32"
+    },
+    "output": {
+      "name": "action",
+      "shape": [
+        1,
+        3
+      ],
+      "dtype": "float32",
+      "range": [
+        -1.0,
+        1.0
+      ],
+      "semantics": "bounded requested action; do not apply tanh again"
+    }
+  },
+  "observation_layout": [
+    {
+      "name": "dcm_error",
+      "start": 0,
+      "stop_exclusive": 2,
+      "dim": 2,
+      "unit": "m",
+      "frame": "planning, XY"
+    },
+    {
+      "name": "velocity_command",
+      "start": 2,
+      "stop_exclusive": 3,
+      "dim": 1,
+      "unit": "m/s",
+      "frame": "world-aligned X"
+    },
+    {
+      "name": "base_lin_vel",
+      "start": 3,
+      "stop_exclusive": 6,
+      "dim": 3,
+      "unit": "m/s",
+      "frame": "body, root-link origin"
+    },
+    {
+      "name": "base_ang_vel",
+      "start": 6,
+      "stop_exclusive": 9,
+      "dim": 3,
+      "unit": "rad/s",
+      "frame": "imu_ang_vel sensor"
+    },
+    {
+      "name": "projected_gravity",
+      "start": 9,
+      "stop_exclusive": 12,
+      "dim": 3,
+      "unit": "unit vector",
+      "frame": "body"
+    },
+    {
+      "name": "actual_foot_positions",
+      "start": 12,
+      "stop_exclusive": 18,
+      "dim": 6,
+      "unit": "m",
+      "frame": "body, Lx Ly Lz Rx Ry Rz"
+    },
+    {
+      "name": "gait_phase",
+      "start": 18,
+      "stop_exclusive": 20,
+      "dim": 2,
+      "unit": "unitless",
+      "frame": "sin(phi), cos(phi)"
+    },
+    {
+      "name": "previous_requested_action",
+      "start": 20,
+      "stop_exclusive": 23,
+      "dim": 3,
+      "unit": "unitless",
+      "frame": "previous tanh action"
+    },
+    {
+      "name": "applied_swing_height",
+      "start": 23,
+      "stop_exclusive": 24,
+      "dim": 1,
+      "unit": "m",
+      "frame": "latched swing height"
+    }
+  ],
+  "action_mapping": {
+    "order": [
+      "cp_gain_x",
+      "cp_gain_y",
+      "swing_height_m"
+    ],
+    "lower": [
+      0.05,
+      0.05,
+      0.005
+    ],
+    "upper": [
+      0.5,
+      0.5,
+      0.02
+    ],
+    "nominal": [
+      0.3,
+      0.3,
+      0.01
+    ],
+    "formula": "lower + 0.5 * (action + 1) * (upper - lower)",
+    "reset_previous_action": [
+      0.11111117154359818,
+      0.11111117154359818,
+      -0.3333333134651184
+    ],
+    "swing_height_latch": "DSP to SSP transition"
+  },
+  "control": {
+    "dt_s": 0.02,
+    "physics_dt_s": 0.0005,
+    "decimation": 40,
+    "vx_range_m_s": [
+      -0.2,
+      0.2
+    ],
+    "walk_config": {
+      "dt": 0.02,
+      "period_phase": 0.4,
+      "double_support": 0.1,
+      "swing_height": 0.01,
+      "horizon": 80,
+      "num_footsteps": 14,
+      "step_gain": [
+        0.3,
+        0.3
+      ],
+      "step_deadzone": [
+        0.001,
+        0.001
+      ],
+      "step_limit": [
+        0.025,
+        0.02
+      ],
+      "min_step_width": 0.12,
+      "q_zmp": 1.0,
+      "q_vel": 0.001,
+      "r_jerk": 1e-06,
+      "reanchor_x": true,
+      "ik_initial_iterations": 8,
+      "ik_warm_iterations": 1,
+      "gravity": 9.81
+    }
+  },
+  "validation": {
+    "samples": 100,
+    "terrain": "flat",
+    "vx_m_s": 0.1,
+    "seed": 42,
+    "absolute_tolerance": 1e-05,
+    "raw_actor_max_abs": 2.384185791015625e-07,
+    "bounded_actor_max_abs": 2.2351741790771484e-07,
+    "onnx_max_abs": 2.5331974029541016e-07,
+    "cp_gain_max_abs": 8.940696716308594e-08,
+    "swing_height_max_abs_m": 1.862645149230957e-09
+  },
+  "versions": {
+    "torch": "2.15.0",
+    "mjlab": "1.6.1",
+    "rsl-rl-lib": "5.4.2",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.32.0",
+    "mujoco": "3.11.0"
+  }
+}
