@@ -4,10 +4,10 @@ from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 # 1. Networks.
 ACTOR_HIDDEN_DIMS = (128, 128, 64)
-CRITIC_HIDDEN_DIMS = (128, 128, 64)
+CRITIC_HIDDEN_DIMS = (256, 256, 128)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
-INITIAL_NOISE_STD = 0.3
+INITIAL_NOISE_STD = 1.0
 
 # 2. PPO hyperparameters.
 LEARNING_RATE = 3.0e-4
