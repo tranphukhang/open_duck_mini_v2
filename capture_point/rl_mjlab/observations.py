@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -37,7 +38,11 @@ def previous_requested_action(env: ModelBasedEnv) -> torch.Tensor:
 
 
 def applied_swing_height(env: ModelBasedEnv) -> torch.Tensor:
-    """Height actually latched by the Model-Based controller (m)."""
+    """Currently applied swing height (m).
+
+    Updated during the first half of planned SSP and held
+    during the second half of SSP and throughout DSP.
+    """
     return env.model_based_manager.controller.applied_swing_height.unsqueeze(-1)
 
 
