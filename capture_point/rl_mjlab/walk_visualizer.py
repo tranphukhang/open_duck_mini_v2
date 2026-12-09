@@ -46,6 +46,7 @@ EXTERNAL_FORCE_REF = 2.0
 def get_contact_wrench_cfg():
 
     return ContactSensorCfg(
+
         name=CONTACT_SENSOR_NAME,
 
         primary=ContactMatch(
@@ -67,6 +68,7 @@ def get_contact_wrench_cfg():
         ),
 
         reduce="netforce",
+
         num_slots=1,
     )
 
@@ -208,6 +210,12 @@ class WalkingDiagnostics:
         # Actual foot-site positions in World frame
         # ----------------------------------------------
 
+        # These measurements are used only for contact
+        # wrench and support polygon diagnostics.
+        #
+        # They are NOT used to translate the desired
+        # swing-foot trajectory.
+
         sites = to_numpy(
             data.site_xpos[
                 0,
@@ -309,11 +317,6 @@ class WalkingDiagnostics:
             zmp_margin=margin,
 
             floor_z=floor_z,
-
-            # Reuse these measured foot positions
-            # to anchor the desired swing trajectory.
-
-            feet_w=sites.copy(),
         )
 
 
@@ -449,8 +452,10 @@ class WalkingOverlay(ModelBasedVisualizer):
         # Desired swing-foot trajectory (purple)
         # ----------------------------------------------
 
-        # Draw before the potentially long ZMP history
-        # to give the swing trajectory scene priority.
+        # The trajectory is already expressed in World
+        # coordinates when stored in the base visualizer.
+        #
+        # Draw before potentially long ZMP histories.
 
         if self.swing_enabled:
 
@@ -556,6 +561,15 @@ class WalkVisualizer(NativeMujocoViewer):
             "desired swing trajectory (purple)."
         )
 
+        print(
+
+            "Swing reference frame: World "
+
+            "(P + env_origin; "
+
+            "no measured-foot anchoring)."
+        )
+
     # ==================================================
     # 5.2. Update walking diagnostics
     # ==================================================
@@ -620,13 +634,26 @@ class WalkVisualizer(NativeMujocoViewer):
         # that has just been executed.
         #
         # feet_des:
-        #     Desired foot positions in planning frame.
+        #     Generated desired foot positions in the
+        #     environment-local planning frame P.
         #
         # contact:
         #     Planned contact at t_(k+1).
         #
-        # feet_w:
-        #     Actual foot-site positions in World frame.
+        # MJLab state_adapter.py defines:
+        #
+        #     feet_pos_P = feet_pos_W - env_origin
+        #
+        # Therefore the inverse transformation is:
+        #
+        #     feet_des_W = feet_des_P + env_origin
+        #
+        # The planning frame has world-aligned axes.
+        # No rotation or measured-foot anchoring is
+        # required.
+        #
+        # Capture Point corrections and planner
+        # reanchoring are already included in feet_des.
         #
         # Never record the previous episode's output
         # after an automatic or manual reset.
@@ -643,13 +670,25 @@ class WalkVisualizer(NativeMujocoViewer):
 
             if output is not None:
 
+                # Actual origin of the planning frame.
+                #
+                # Read dynamically because the
+                # environment origin may change after
+                # a terrain-related reset.
+
+                origin_world = to_numpy(
+
+                    env.scene.env_origins[0]
+
+                ).astype(np.float64)
+
                 self.overlay.update_swing_trajectory(
 
                     time_s=time_s,
 
                     output=output,
 
-                    feet_world=c["feet_w"],
+                    origin_world=origin_world,
                 )
 
         # ----------------------------------------------
