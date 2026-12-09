@@ -1,8 +1,9 @@
+
 from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 # 1. Networks.
-ACTOR_HIDDEN_DIMS = (64, 64, 32)
+ACTOR_HIDDEN_DIMS = (128, 128, 64)
 CRITIC_HIDDEN_DIMS = (128, 128, 64)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
@@ -28,7 +29,7 @@ NUM_STEPS_PER_ENV = 96
 MAX_ITERATIONS = 200
 SAVE_INTERVAL = 50
 EXPERIMENT_NAME = "open_duck_mini"
-RUN_NAME = "adaptive_cp_swing_ppo_64_64_32"
+RUN_NAME = "adaptive_cp_swing_ppo_first_half_ssp"
 
 
 def get_actor_cfg():
