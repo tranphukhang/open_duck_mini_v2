@@ -1,3 +1,4 @@
+
 """Single-robot ONNX + WalkController bridge, independent of MJLab.
 
 The caller owns physics and actuators. reset() follows the physical reset;
@@ -14,160 +15,863 @@ import mujoco
 import numpy as np
 import torch
 
-from .policy import OnnxPolicy, DEFAULT_POLICY_DIR
+from .policy import (
+    OnnxPolicy,
+    DEFAULT_POLICY_DIR,
+    OBS_DIM,
+)
+
 from .observations import ObservationBuilder
 from .adaptive_action import AdaptiveActionMapper
-from ..model_based.walk_controller import WalkConfig, WalkController, JOINT_NAMES
+
+from ..model_based.walk_controller import (
+    WalkConfig,
+    WalkController,
+    JOINT_NAMES,
+)
 
 
 class AdaptiveController:
+
     def __init__(self, model, policy):
+
         self.model = model
         self.policy = policy
+
         meta = policy.metadata
-        values = dict(meta['control']['walk_config'])
-        for key in ('step_gain', 'step_deadzone', 'step_limit'):
-            values[key] = tuple(values[key])
-        self.config = WalkConfig(**values)
+
+        values = dict(
+            meta["control"]["walk_config"]
+        )
+
+        for key in (
+            "step_gain",
+            "step_deadzone",
+            "step_limit",
+        ):
+
+            values[key] = tuple(
+                values[key]
+            )
+
+        self.config = WalkConfig(
+            **values
+        )
+
         self.dt = self.config.dt
-        self.physics_dt = float(model.opt.timestep)
-        self.nsub = int(meta['control']['decimation'])
-        if self.nsub < 1 or not math.isclose(self.dt, meta['control']['dt_s'], abs_tol=1e-10, rel_tol=0):
-            raise ValueError('Control timestep does not match policy metadata.')
-        if not math.isclose(self.physics_dt, meta['control']['physics_dt_s'], abs_tol=1e-10, rel_tol=0) or not math.isclose(self.nsub*self.physics_dt, self.dt, abs_tol=1e-10, rel_tol=0):
-            raise ValueError('Physics timestep/decimation does not match training.')
-        self.controller = WalkController(model, num_envs=1, config=self.config, device='cpu')
-        self.builder = ObservationBuilder(model, meta)
-        self.mapper = AdaptiveActionMapper(meta)
-        np.testing.assert_allclose(self.mapper.nominal, [*self.config.step_gain, self.config.swing_height], atol=1e-7, rtol=0)
-        self.previous_action = self.builder.initial_previous_action()
+
+        self.physics_dt = float(
+            model.opt.timestep
+        )
+
+        self.nsub = int(
+            meta["control"]["decimation"]
+        )
+
+        # --------------------------------------------------
+        # Validate control and physics timesteps
+        # --------------------------------------------------
+
+        if (
+            self.nsub < 1
+            or not math.isclose(
+                self.dt,
+                meta["control"]["dt_s"],
+                abs_tol=1e-10,
+                rel_tol=0,
+            )
+        ):
+
+            raise ValueError(
+                "Control timestep does not "
+                "match policy metadata."
+            )
+
+        if (
+            not math.isclose(
+                self.physics_dt,
+                meta["control"]["physics_dt_s"],
+                abs_tol=1e-10,
+                rel_tol=0,
+            )
+            or not math.isclose(
+                self.nsub * self.physics_dt,
+                self.dt,
+                abs_tol=1e-10,
+                rel_tol=0,
+            )
+        ):
+
+            raise ValueError(
+                "Physics timestep/decimation "
+                "does not match training."
+            )
+
+        # --------------------------------------------------
+        # Model-based controller and RL interfaces
+        # --------------------------------------------------
+
+        self.controller = WalkController(
+            model,
+            num_envs=1,
+            config=self.config,
+            device="cpu",
+        )
+
+        self.builder = ObservationBuilder(
+            model,
+            meta,
+        )
+
+        self.mapper = AdaptiveActionMapper(
+            meta
+        )
+
+        np.testing.assert_allclose(
+            self.mapper.nominal,
+            [
+                *self.config.step_gain,
+                self.config.swing_height,
+            ],
+            atol=1e-7,
+            rtol=0,
+        )
+
+        self.previous_action = (
+            self.builder.initial_previous_action()
+        )
+
         self.last_observation = None
         self.last_action = None
         self.last_requested_parameters = None
         self.last_output = None
+
         self.initialized = False
         self.tick_count = 0
 
     @torch.no_grad()
     def reset(self, data):
-        # Physical reset and actuator.reset() are the caller's responsibility.
-        mujoco.mj_forward(self.model, data)
+
+        # Physical reset and actuator.reset()
+        # are the caller's responsibility.
+
+        mujoco.mj_forward(
+            self.model,
+            data,
+        )
+
         self.controller.reset(data)
-        self.previous_action = self.builder.initial_previous_action()
+
+        self.previous_action = (
+            self.builder.initial_previous_action()
+        )
+
         self.last_observation = None
         self.last_action = None
         self.last_requested_parameters = None
         self.last_output = None
+
         self.tick_count = 0
         self.initialized = True
 
     @torch.no_grad()
     def step(self, data, vx):
+
         if not self.initialized:
-            raise RuntimeError('Call reset(data) after resetting physics/BAM.')
+
+            raise RuntimeError(
+                "Call reset(data) after "
+                "resetting physics/BAM."
+            )
+
         vx = float(vx)
-        lo, hi = self.policy.metadata['control']['vx_range_m_s']
-        if not math.isfinite(vx) or not lo-1e-7 <= vx <= hi+1e-7:
-            raise ValueError(f'vx must be in [{lo}, {hi}] m/s.')
-        # Refresh positions, cvel and sensors at the *current* qpos/qvel.
-        # mj_step can leave derived fields at the preceding integration state.
-        mujoco.mj_forward(self.model, data)
-        state = self.controller.estimator.update(data)
+
+        lo, hi = self.policy.metadata[
+            "control"
+        ]["vx_range_m_s"]
+
+        if (
+            not math.isfinite(vx)
+            or not lo - 1e-7 <= vx <= hi + 1e-7
+        ):
+
+            raise ValueError(
+                f"vx must be in [{lo}, {hi}] m/s."
+            )
+
+        # --------------------------------------------------
+        # 1. Refresh current MuJoCo state
+        # --------------------------------------------------
+
+        # mj_step can leave derived fields at
+        # the preceding integration state.
+
+        mujoco.mj_forward(
+            self.model,
+            data,
+        )
+
+        state = self.controller.estimator.update(
+            data
+        )
+
         if not bool(state.valid.all()):
-            raise FloatingPointError('Invalid robot state.')
-        self.controller.prepare_from_state(state, [vx, 0.0])
+
+            raise FloatingPointError(
+                "Invalid robot state."
+            )
+
+        # --------------------------------------------------
+        # 2. Prepare model-based control tick
+        # --------------------------------------------------
+
+        self.controller.prepare_from_state(
+            state,
+            [vx, 0.0],
+        )
+
         try:
-            obs = self.builder.build(data, state, self.controller, vx, self.previous_action)
-            action = self.mapper.validate(self.policy(obs))
-            gain, height = self.mapper.map(action)
-            out = self.controller.step_prepared(cp_gain=gain, swing_height=height)
-            if not bool(out.valid.all()) or not bool(torch.isfinite(out.q_cmd).all()):
-                raise FloatingPointError('Invalid model-based output.')
+
+            # ----------------------------------------------
+            # 3. Build raw 23D Actor observation
+            # ----------------------------------------------
+
+            obs = self.builder.build(
+                data,
+                state,
+                self.controller,
+                vx,
+                self.previous_action,
+            )
+
+            # ----------------------------------------------
+            # 4. Deterministic ONNX inference
+            # ----------------------------------------------
+
+            # The ONNX output is already tanh-bounded.
+
+            action = self.mapper.validate(
+                self.policy(obs)
+            )
+
+            # ----------------------------------------------
+            # 5. Map action to physical parameters
+            # ----------------------------------------------
+
+            gain, height = self.mapper.map(
+                action
+            )
+
+            # ----------------------------------------------
+            # 6. Execute CP / MPC / Swing / WBIK
+            # ----------------------------------------------
+
+            # WalkController determines whether the
+            # requested swing height can be applied.
+
+            out = self.controller.step_prepared(
+                cp_gain=gain,
+                swing_height=height,
+            )
+
+            if (
+                not bool(out.valid.all())
+                or not bool(
+                    torch.isfinite(out.q_cmd).all()
+                )
+            ):
+
+                raise FloatingPointError(
+                    "Invalid model-based output."
+                )
+
         except Exception:
-            # A prepared/partly consumed tick cannot be retried safely.
+
+            # A prepared or partly consumed tick
+            # cannot be retried safely.
+
             self.initialized = False
+
             raise
+
+        # --------------------------------------------------
+        # 7. Store executed transition
+        # --------------------------------------------------
+
         self.last_observation = obs.copy()
+
         self.last_action = action.copy()
-        self.last_requested_parameters = self.mapper.parameters(action).copy()
+
+        self.last_requested_parameters = (
+            self.mapper.parameters(action).copy()
+        )
+
         self.previous_action = action.copy()
+
         self.last_output = out
+
         self.tick_count += 1
+
         return out
 
 
 def main():
     """Short headless closed-loop smoke test with the original BAM M5 interface."""
-    from ..model_based.actuator_interface import ActuatorInterface
-    from ..model_based.run_common import initialize_simulation, adaptive_ramp_duration, smoothstep5
+
+    from ..model_based.actuator_interface import (
+        ActuatorInterface,
+    )
+
+    from ..model_based.run_common import (
+        initialize_simulation,
+        adaptive_ramp_duration,
+        smoothstep5,
+    )
 
     root = Path(__file__).resolve().parents[2]
-    parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument('--policy-dir', type=Path, default=DEFAULT_POLICY_DIR)
-    parser.add_argument('--xml', type=Path, default=root/'xmls'/'scene_flat_terrian_v6.xml')
-    parser.add_argument('--vx', type=float, default=0.1)
-    parser.add_argument('--duration', type=float, default=2.0)
+
+    parser = argparse.ArgumentParser(
+        description=main.__doc__
+    )
+
+    parser.add_argument(
+        "--policy-dir",
+        type=Path,
+        default=DEFAULT_POLICY_DIR,
+    )
+
+    parser.add_argument(
+        "--xml",
+        type=Path,
+        default=(
+            root
+            / "xmls"
+            / "scene_flat_terrian_v6.xml"
+        ),
+    )
+
+    parser.add_argument(
+        "--vx",
+        type=float,
+        default=0.1,
+    )
+
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=2.0,
+    )
+
     args = parser.parse_args()
-    if not math.isfinite(args.duration) or args.duration <= 0:
-        parser.error('duration must be positive and finite')
-    policy = OnnxPolicy(args.policy_dir)
-    lo, hi = policy.metadata['control']['vx_range_m_s']
-    if not math.isfinite(args.vx) or not lo <= args.vx <= hi:
-        parser.error(f'vx must be in [{lo}, {hi}]')
-    model = mujoco.MjModel.from_xml_path(str(args.xml.resolve()))
+
+    if (
+        not math.isfinite(args.duration)
+        or args.duration <= 0
+    ):
+
+        parser.error(
+            "duration must be positive and finite"
+        )
+
+    # --------------------------------------------------
+    # Load ONNX policy
+    # --------------------------------------------------
+
+    policy = OnnxPolicy(
+        args.policy_dir
+    )
+
+    lo, hi = policy.metadata[
+        "control"
+    ]["vx_range_m_s"]
+
+    if (
+        not math.isfinite(args.vx)
+        or not lo <= args.vx <= hi
+    ):
+
+        parser.error(
+            f"vx must be in [{lo}, {hi}]"
+        )
+
+    # --------------------------------------------------
+    # Initialize MuJoCo and BAM
+    # --------------------------------------------------
+
+    model = mujoco.MjModel.from_xml_path(
+        str(args.xml.resolve())
+    )
+
     data = mujoco.MjData(model)
-    actuator = ActuatorInterface(model, data, JOINT_NAMES)
-    initialize_simulation(model, data)
+
+    actuator = ActuatorInterface(
+        model,
+        data,
+        JOINT_NAMES,
+    )
+
+    initialize_simulation(
+        model,
+        data,
+    )
+
     actuator.reset()
-    adaptive = AdaptiveController(model, policy)
+
+    adaptive = AdaptiveController(
+        model,
+        policy,
+    )
+
     adaptive.reset(data)
-    ramp = adaptive_ramp_duration(args.vx, 0.0, adaptive.config.period_phase)
-    n = math.ceil(args.duration / adaptive.dt)
+
+    # --------------------------------------------------
+    # Simulation configuration
+    # --------------------------------------------------
+
+    ramp = adaptive_ramp_duration(
+        args.vx,
+        0.0,
+        adaptive.config.period_phase,
+    )
+
+    n = math.ceil(
+        args.duration / adaptive.dt
+    )
+
     t0 = float(data.time)
-    requested, applied = [], []
-    latch_count = 0
+
+    requested = []
+    applied = []
+
+    swing_start_count = 0
+    height_update_count = 0
+
     base_id = adaptive.builder.base_id
+
     min_base_z = math.inf
     max_tilt = 0.0
-    print(f'Control dt={adaptive.dt:g} s, physics dt={adaptive.physics_dt:g} s, substeps={adaptive.nsub}')
-    print(f'BAM delay={actuator.delay_steps} physics steps; target vx={args.vx:g} m/s; ramp={ramp:g} s')
+
+    # --------------------------------------------------
+    # Independent swing height update schedule
+    # --------------------------------------------------
+
+    step_duration = (
+        adaptive.config.period_phase / 2.0
+    )
+
+    ds_duration = (
+        adaptive.config.double_support
+        * adaptive.config.period_phase
+    )
+
+    swing_duration = (
+        step_duration - ds_duration
+    )
+
+    apex_time = (
+        ds_duration
+        + 0.5 * swing_duration
+    )
+
+    eps = 1e-3 * adaptive.dt
+
+    print(
+        f"Control dt={adaptive.dt:g} s, "
+        f"physics dt={adaptive.physics_dt:g} s, "
+        f"substeps={adaptive.nsub}"
+    )
+
+    print(
+        f"BAM delay={actuator.delay_steps} "
+        f"physics steps; "
+        f"target vx={args.vx:g} m/s; "
+        f"ramp={ramp:g} s"
+    )
+
+    print(
+        f"Actor observation dimension: {OBS_DIM}"
+    )
+
+    print(
+        f"Step duration: "
+        f"{step_duration * 1000.0:.1f} ms"
+    )
+
+    print(
+        f"DSP duration: "
+        f"{ds_duration * 1000.0:.1f} ms"
+    )
+
+    print(
+        f"SSP duration: "
+        f"{swing_duration * 1000.0:.1f} ms"
+    )
+
+    print(
+        f"Height update window: "
+        f"[{ds_duration * 1000.0:.1f}, "
+        f"{apex_time * 1000.0:.1f}) ms"
+    )
+
+    # --------------------------------------------------
+    # Closed-loop simulation
+    # --------------------------------------------------
+
     for k in range(n):
-        vx = args.vx * (smoothstep5(k*adaptive.dt/ramp) if ramp > 0 else 1.0)
-        previous = adaptive.previous_action.copy()
-        h_before = adaptive.controller.applied_swing_height.detach().cpu().numpy().copy()
-        out = adaptive.step(data, vx)
-        np.testing.assert_allclose(adaptive.last_observation[:,20:23], previous, atol=1e-7, rtol=0)
-        np.testing.assert_allclose(adaptive.last_observation[:,23], h_before, atol=1e-7, rtol=0)
-        np.testing.assert_allclose(adaptive.previous_action, adaptive.last_action, atol=1e-7, rtol=0)
+
+        vx = args.vx * (
+            smoothstep5(
+                k * adaptive.dt / ramp
+            )
+            if ramp > 0
+            else 1.0
+        )
+
+        # Store previous action and applied height
+        # before executing the current tick.
+
+        previous = (
+            adaptive.previous_action.copy()
+        )
+
+        h_before = (
+            adaptive.controller
+            .applied_swing_height
+            .detach()
+            .cpu()
+            .numpy()
+            .copy()
+        )
+
+        # --------------------------------------------------
+        # Execute one adaptive model-based tick
+        # --------------------------------------------------
+
+        out = adaptive.step(
+            data,
+            vx,
+        )
+
+        # --------------------------------------------------
+        # Validate 23D observation
+        # --------------------------------------------------
+
+        if adaptive.last_observation.shape != (
+            1,
+            OBS_DIM,
+        ):
+
+            raise RuntimeError(
+                "Unexpected Actor observation shape: "
+                f"{adaptive.last_observation.shape}"
+            )
+
+        np.testing.assert_allclose(
+            adaptive.last_observation[:, 20:23],
+            previous,
+            atol=1e-7,
+            rtol=0,
+        )
+
+        np.testing.assert_allclose(
+            adaptive.previous_action,
+            adaptive.last_action,
+            atol=1e-7,
+            rtol=0,
+        )
+
+        # --------------------------------------------------
+        # Read requested and applied parameters
+        # --------------------------------------------------
+
         req = adaptive.last_requested_parameters[0]
-        h = out.swing_height.detach().cpu().numpy()
-        started = bool(out.swing_started[0])
-        np.testing.assert_allclose(h, [req[2]] if started else h_before, atol=1e-7, rtol=0)
-        latch_count += int(started)
-        gain = out.cp_gain[0].detach().cpu().numpy()
-        np.testing.assert_allclose(gain, req[:2], atol=1e-7, rtol=0)
-        requested.append(req.copy())
-        applied.append(np.r_[gain, h])
-        actuator.set_position_target(out.q_cmd[0].detach().cpu().numpy())
+
+        h = (
+            out.swing_height
+            .detach()
+            .cpu()
+            .numpy()
+        )
+
+        started = bool(
+            out.swing_started[0]
+        )
+
+        height_update_allowed = bool(
+            out.swing_height_update_allowed[0]
+        )
+
+        # --------------------------------------------------
+        # Independently validate height update timing
+        # --------------------------------------------------
+
+        # The command generated by the current control
+        # tick corresponds to t_(k+1), not t_k.
+        #
+        # This smoke test has no mid-rollout resets,
+        # so the command time can be reconstructed
+        # directly from the loop index.
+
+        t_next = (
+            (k + 1) * adaptive.dt
+        )
+
+        j_next = math.floor(
+            (t_next + eps)
+            / step_duration
+        )
+
+        local_next = max(
+            0.0,
+            t_next - j_next * step_duration,
+        )
+
+        expected_height_update = (
+            local_next + eps >= ds_duration
+            and local_next + eps < apex_time
+        )
+
+        if (
+            height_update_allowed
+            != expected_height_update
+        ):
+
+            raise AssertionError(
+                "Unexpected swing height update timing "
+                f"at control tick {k + 1}: "
+                f"local_time={local_next:.6f} s, "
+                f"expected={expected_height_update}, "
+                f"actual={height_update_allowed}"
+            )
+
+        # --------------------------------------------------
+        # Validate applied swing height
+        # --------------------------------------------------
+
+        if height_update_allowed:
+
+            # First half of SSP:
+            # apply the requested height.
+
+            np.testing.assert_allclose(
+                h,
+                [req[2]],
+                atol=1e-7,
+                rtol=0,
+            )
+
+        else:
+
+            # Second half of SSP and DSP:
+            # hold the previously applied height.
+
+            np.testing.assert_allclose(
+                h,
+                h_before,
+                atol=1e-7,
+                rtol=0,
+            )
+
+        swing_start_count += int(
+            started
+        )
+
+        height_update_count += int(
+            height_update_allowed
+        )
+
+        # --------------------------------------------------
+        # Validate applied CP gains
+        # --------------------------------------------------
+
+        gain = (
+            out.cp_gain[0]
+            .detach()
+            .cpu()
+            .numpy()
+        )
+
+        np.testing.assert_allclose(
+            gain,
+            req[:2],
+            atol=1e-7,
+            rtol=0,
+        )
+
+        requested.append(
+            req.copy()
+        )
+
+        applied.append(
+            np.r_[gain, h]
+        )
+
+        # --------------------------------------------------
+        # Apply WBIK joint position command through BAM
+        # --------------------------------------------------
+
+        actuator.set_position_target(
+            out.q_cmd[0]
+            .detach()
+            .cpu()
+            .numpy()
+        )
+
         for _ in range(adaptive.nsub):
+
             actuator.update()
-            mujoco.mj_step(model, data)
-        if not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
-            raise FloatingPointError('Invalid MuJoCo state.')
-        mujoco.mj_forward(model, data)
-        min_base_z = min(min_base_z, float(data.xpos[base_id,2]))
-        tilt = math.degrees(math.acos(float(np.clip(data.xmat[base_id].reshape(3,3)[2,2], -1, 1))))
-        max_tilt = max(max_tilt, tilt)
+
+            mujoco.mj_step(
+                model,
+                data,
+            )
+
+        # --------------------------------------------------
+        # Validate physical state
+        # --------------------------------------------------
+
+        if (
+            not np.isfinite(data.qpos).all()
+            or not np.isfinite(data.qvel).all()
+        ):
+
+            raise FloatingPointError(
+                "Invalid MuJoCo state."
+            )
+
+        mujoco.mj_forward(
+            model,
+            data,
+        )
+
+        min_base_z = min(
+            min_base_z,
+            float(data.xpos[base_id, 2]),
+        )
+
+        tilt = math.degrees(
+            math.acos(
+                float(
+                    np.clip(
+                        data.xmat[base_id]
+                        .reshape(3, 3)[2, 2],
+                        -1,
+                        1,
+                    )
+                )
+            )
+        )
+
+        max_tilt = max(
+            max_tilt,
+            tilt,
+        )
+
         if tilt > 60.0:
-            raise RuntimeError(f'Robot tilt exceeded 60 deg at t={data.time-t0:.3f} s; rollout stopped.')
-    np.testing.assert_allclose(data.time-t0, n*adaptive.dt, atol=1e-8, rtol=0)
-    for name, arr in [('Requested', requested), ('Applied', applied)]:
+
+            raise RuntimeError(
+                "Robot tilt exceeded 60 deg "
+                f"at t={data.time - t0:.3f} s; "
+                "rollout stopped."
+            )
+
+    # --------------------------------------------------
+    # Validate total simulated time
+    # --------------------------------------------------
+
+    np.testing.assert_allclose(
+        data.time - t0,
+        n * adaptive.dt,
+        atol=1e-8,
+        rtol=0,
+    )
+
+    # --------------------------------------------------
+    # Evaluation summary
+    # --------------------------------------------------
+
+    print(
+        "\n===== ADAPTIVE CONTROLLER SMOKE TEST ====="
+    )
+
+    for name, arr in (
+        ("Requested", requested),
+        ("Applied", applied),
+    ):
+
         a = np.asarray(arr)
-        print(f'{name} min: {a.min(axis=0)}; max: {a.max(axis=0)} (Kx, Ky, height m)')
-    print(f'Completed {n} control ticks; SSP height latches={latch_count}; min base z={min_base_z:.4f} m; max tilt={max_tilt:.2f} deg')
-    print('PASS: ONNX + observation + action mapping + WalkController + BAM CPU rollout.')
-    print('Smoke test only; not cross-backend equivalence or full walking evaluation.')
+
+        print(
+            f"{name} min: {a.min(axis=0)}; "
+            f"max: {a.max(axis=0)} "
+            "(Kx, Ky, height m)"
+        )
+
+    print(
+        f"Completed control ticks: {n}"
+    )
+
+    print(
+        f"SSP start events: {swing_start_count}"
+    )
+
+    print(
+        f"Swing height update events: "
+        f"{height_update_count}"
+    )
+
+    print(
+        f"Height update allowed ratio: "
+        f"{height_update_count / n:.4f}"
+    )
+
+    if swing_start_count > 0:
+
+        print(
+            f"Height updates per SSP: "
+            f"{height_update_count / swing_start_count:.4f}"
+        )
+
+    print(
+        f"Minimum base height: "
+        f"{min_base_z:.4f} m"
+    )
+
+    print(
+        f"Maximum body tilt: "
+        f"{max_tilt:.2f} deg"
+    )
+
+    print(
+        "PASS: 23D Actor observation."
+    )
+
+    print(
+        "PASS: Previous requested action history."
+    )
+
+    print(
+        "PASS: First-half SSP height update schedule."
+    )
+
+    print(
+        "PASS: Swing height hold outside update window."
+    )
+
+    print(
+        "PASS: Applied CP gain mapping."
+    )
+
+    print(
+        "PASS: ONNX + observation + action mapping "
+        "+ WalkController + BAM CPU rollout."
+    )
+
+    print(
+        "Smoke test only; not cross-backend "
+        "equivalence or full walking evaluation."
+    )
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
