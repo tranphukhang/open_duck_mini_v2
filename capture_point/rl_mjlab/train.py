@@ -224,8 +224,9 @@ def main():
     )
 
     print(
-        "Height update: planned DSP -> SSP; "
-        "held throughout SSP"
+        "Height update: first half of planned SSP "
+        "(0 <= swing phase < 0.5); "
+        "held during second half of SSP and DSP"
     )
 
     print(
