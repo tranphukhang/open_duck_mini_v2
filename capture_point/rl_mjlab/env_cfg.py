@@ -1,4 +1,3 @@
-
 import math
 
 from bam.mjlab import bam_init
@@ -90,6 +89,14 @@ ENV_SPACING = 2.0
 VX_RANGE = (-0.2, 0.2)
 VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
+
+# Independently resample the target velocity of each
+# environment every 3-5 seconds within an episode.
+#
+# SmoothVelocityCommand interpolates from the current
+# reference velocity to the newly sampled target.
+
+COMMAND_RESAMPLING_TIME_RANGE = (3.0, 5.0)
 
 
 # ==========================================================
@@ -250,10 +257,11 @@ def get_command_cfg():
     return SmoothVelocityCommandCfg(
         entity_name=ROBOT_NAME,
 
-        resampling_time_range=(
-            EPISODE_LENGTH_S,
-            EPISODE_LENGTH_S,
-        ),
+        # Resample velocity targets within each episode.
+        # The target changes smoothly through the existing
+        # adaptive quintic velocity interpolation.
+
+        resampling_time_range=COMMAND_RESAMPLING_TIME_RANGE,
 
         rel_standing_envs=0.0,
         rel_heading_envs=0.0,
