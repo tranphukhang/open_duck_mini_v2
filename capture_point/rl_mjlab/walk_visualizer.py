@@ -210,11 +210,7 @@ class WalkingDiagnostics:
         # Actual foot-site positions in World frame
         # ----------------------------------------------
 
-        # These measurements are used only for contact
-        # wrench and support polygon diagnostics.
-        #
-        # They are NOT used to translate the desired
-        # swing-foot trajectory.
+        # Reuse foot sites for wrench diagnostics and the swing anchor.
 
         sites = to_numpy(
             data.site_xpos[
@@ -317,6 +313,7 @@ class WalkingDiagnostics:
             zmp_margin=margin,
 
             floor_z=floor_z,
+            feet_w=sites.copy(),
         )
 
 
@@ -563,11 +560,7 @@ class WalkVisualizer(NativeMujocoViewer):
 
         print(
 
-            "Swing reference frame: World "
-
-            "(P + env_origin; "
-
-            "no measured-foot anchoring)."
+            "Swing reference: stance-relative; anchor updated at every control tick."
         )
 
     # ==================================================
@@ -630,33 +623,9 @@ class WalkVisualizer(NativeMujocoViewer):
         # Update desired swing-foot trajectory
         # ----------------------------------------------
 
-        # WalkOutput is the output of the control tick
-        # that has just been executed.
-        #
-        # feet_des:
-        #     Generated desired foot positions in the
-        #     environment-local planning frame P.
-        #
-        # contact:
-        #     Planned contact at t_(k+1).
-        #
-        # MJLab state_adapter.py defines:
-        #
-        #     feet_pos_P = feet_pos_W - env_origin
-        #
-        # Therefore the inverse transformation is:
-        #
-        #     feet_des_W = feet_des_P + env_origin
-        #
-        # The planning frame has world-aligned axes.
-        # No rotation or measured-foot anchoring is
-        # required.
-        #
-        # Capture Point corrections and planner
-        # reanchoring are already included in feet_des.
-        #
-        # Never record the previous episode's output
-        # after an automatic or manual reset.
+        # Use relative desired swing-minus-stance positions. The
+        # environment origin cancels, so no env_origin is added.
+        # Do not record a stale output after a reset.
 
         if (
             record_swing
@@ -669,26 +638,10 @@ class WalkVisualizer(NativeMujocoViewer):
             )
 
             if output is not None:
-
-                # Actual origin of the planning frame.
-                #
-                # Read dynamically because the
-                # environment origin may change after
-                # a terrain-related reset.
-
-                origin_world = to_numpy(
-
-                    env.scene.env_origins[0]
-
-                ).astype(np.float64)
-
                 self.overlay.update_swing_trajectory(
-
                     time_s=time_s,
-
                     output=output,
-
-                    origin_world=origin_world,
+                    feet_world=c["feet_w"],
                 )
 
         # ----------------------------------------------

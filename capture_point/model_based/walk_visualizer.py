@@ -7,9 +7,8 @@ Implements:
     - External-force arrows.
     - Desired swing-foot trajectory.
 
-Desired swing positions are obtained directly from WalkOutput.
-Only the actual planning-to-world coordinate transformation
-is applied. No measured-foot anchoring is used.
+Desired swing paths are stance-relative. The active path is
+translated by the measured stance position each control tick.
 
 No physics calls and no modifications to model or data.
 This class owns user_scn decorations; caller holds viewer.lock()
@@ -203,246 +202,98 @@ class WalkVisualizer:
     # ==================================================
 
     def reset_swing_trajectory(self):
-        """Clear the desired trajectories of both feet."""
-
-        # Foot order: left, right.
-
+        """Clear relative swing paths and their World-frame anchors (L, R)."""
         self._swing_points = [
             deque(maxlen=self.SWING_MAX_POINTS),
             deque(maxlen=self.SWING_MAX_POINTS),
         ]
-
-        self._swing_active = np.zeros(
-            2,
-            dtype=bool,
-        )
-
+        self._swing_active = np.zeros(2, dtype=bool)
+        self._swing_anchor_world = np.zeros((2, 3), dtype=np.float64)
         self._swing_time = -np.inf
 
-    def _append_swing_point(
-        self,
-        foot_id,
-        point,
-    ):
-        """Append one generated reference point in World."""
-
-        point = np.asarray(
-            point,
-            dtype=np.float64,
-        ).reshape(3)
-
+    def _append_swing_point(self, foot_id, point):
+        """Store a desired swing-minus-stance vector in world-aligned axes."""
+        point = np.asarray(point, dtype=np.float64).reshape(3)
         if not np.isfinite(point).all():
             return
-
         history = self._swing_points[foot_id]
-
-        # Avoid repeated zero-length segments.
-
-        if (
-            len(history) == 0
-            or np.linalg.norm(point - history[-1]) > 1e-8
-        ):
+        if not history or np.linalg.norm(point - history[-1]) > 1e-8:
             history.append(point.copy())
 
-    def update_swing_trajectory(
-        self,
-        time_s,
-        output,
-        *,
-        origin_world=None,
-    ):
-        """Record the generated desired swing-foot trajectory.
+    def _swing_world_points(self, foot_id):
+        """Translate the WHOLE relative path using its current/frozen anchor."""
+        anchor = self._swing_anchor_world[foot_id]
+        return [point + anchor for point in self._swing_points[foot_id]]
 
-        Parameters
-        ----------
-        time_s:
-            Executed command time, in seconds.
+    def update_swing_trajectory(self, time_s, output, *, feet_world):
+        """Display generated foot references relative to the planned stance.
 
-        output:
-            WalkOutput returned by WalkController.
+        output.feet_des: (B,2,3), L/R, at t_(k+1), planning axes parallel to W.
+        output.contact: planned contacts at the same command time.
+        feet_world: measured foot-site positions (2,3), L/R, in W.
 
-        origin_world:
-            Origin of the stationary planning frame P
-            expressed in World frame W, shape (3,).
+        r_des = p_swing_des - p_stance_des
+        p_visual = p_stance_actual_world + r_des
 
-            None:
-                Standalone MuJoCo and ONNX deployment.
-                Planning and World coordinates coincide.
-
-            env_origins[0]:
-                MJLab environment-local coordinates.
-
-        Notes
-        -----
-        Planning and World axes are parallel.
-
-        The coordinate transformation is:
-
-            feet_des_world = feet_des_plan + origin_world
-
-        The trajectory must not be translated using actual
-        stance-foot or swing-foot tracking errors.
-
-        Capture Point corrections and planner reanchoring
-        are already included in WalkOutput.feet_des.
+        Keep all samples relative, not historical World points. Refresh the
+        anchor every SSP tick and once at SSP->DSP, then freeze it until the
+        next swing of that foot. This is a stance-relative reference overlay,
+        not a World-fixed history or a measured swing-foot trajectory.
+        The MJLab environment origin cancels in the relative vector.
         """
-
-        if (
-            not self.swing_enabled
-            or output is None
-        ):
+        if not self.swing_enabled or output is None:
             return
-
         t = float(time_s)
-
         if not np.isfinite(t):
             return
-
-        # ----------------------------------------------
-        # Reset detection
-        # ----------------------------------------------
-
         if t < self._swing_time - 1e-9:
             self.reset_swing_trajectory()
-
-        # Ignore duplicate samples.
-
         if abs(t - self._swing_time) <= 1e-9:
             return
 
-        # ----------------------------------------------
-        # Validate controller output
-        # ----------------------------------------------
-
         if not bool(output.valid[0]):
-
             self.reset_swing_trajectory()
             self._swing_time = t
-
             return
 
-        feet_plan = (
-            output.feet_des[0]
-            .detach()
-            .cpu()
-            .numpy()
-            .astype(np.float64)
-        )
-
-        contact = (
-            output.contact[0]
-            .detach()
-            .cpu()
-            .numpy()
-            .astype(bool)
-        )
-
-        # ----------------------------------------------
-        # Actual planning-frame origin in World
-        # ----------------------------------------------
-
-        if origin_world is None:
-
-            origin = np.zeros(
-                3,
-                dtype=np.float64,
-            )
-
-        else:
-
-            origin = np.asarray(
-                origin_world,
-                dtype=np.float64,
-            ).reshape(3)
-
+        feet_plan = output.feet_des[0].detach().cpu().numpy().astype(np.float64)
+        contact = output.contact[0].detach().cpu().numpy().astype(bool)
+        feet_world = np.asarray(feet_world, dtype=np.float64)
         if (
             feet_plan.shape != (2, 3)
+            or feet_world.shape != (2, 3)
             or contact.shape != (2,)
             or not np.isfinite(feet_plan).all()
-            or not np.isfinite(origin).all()
+            or not np.isfinite(feet_world).all()
+            or not contact.any()
         ):
-
             self.reset_swing_trajectory()
             self._swing_time = t
-
             return
-
-        # ----------------------------------------------
-        # Transform desired trajectory from P to W
-        # ----------------------------------------------
-
-        # Do NOT use measured foot positions.
-        #
-        # Standalone:
-        #     feet_des_world = feet_plan
-        #
-        # MJLab:
-        #     feet_des_world = feet_plan + env_origin
-
-        feet_des_world = (
-            feet_plan + origin[None, :]
-        )
 
         swing_mask = ~contact
-
-        # Current gait schedule supports DSP and SSP,
-        # but not a flight phase.
-
-        if np.count_nonzero(swing_mask) > 1:
-
-            self.reset_swing_trajectory()
-            self._swing_time = t
-
-            return
-
-        # ----------------------------------------------
-        # Record the reference trajectory of each foot
-        # ----------------------------------------------
-
         for foot_id in range(2):
-
-            is_swinging = bool(
-                swing_mask[foot_id]
-            )
-
-            was_swinging = bool(
-                self._swing_active[foot_id]
-            )
+            stance_id = 1 - foot_id
+            is_swinging = bool(swing_mask[foot_id])
+            was_swinging = bool(self._swing_active[foot_id])
 
             if is_swinging:
-
-                # Start of a new swing phase.
-
                 if not was_swinging:
-
-                    self._swing_points[
-                        foot_id
-                    ].clear()
-
-                # Append the exact generated reference
-                # position in World coordinates.
-
-                self._append_swing_point(
-                    foot_id,
-                    feet_des_world[foot_id],
-                )
+                    self._swing_points[foot_id].clear()
+                # Relative geometry remains independent of planner translation.
+                relative = feet_plan[foot_id] - feet_plan[stance_id]
+                self._append_swing_point(foot_id, relative)
+                # Measured stance translation moves the entire active curve.
+                self._swing_anchor_world[foot_id] = feet_world[stance_id]
 
             elif was_swinging:
-
-                # SSP -> DSP transition.
-                #
-                # Append the generated landing endpoint
-                # to complete the previous swing path.
-
+                # Finish the old swing relative to its OLD stance foot, even
+                # though the contact scheduler has now entered DSP.
                 if contact.all():
-
-                    self._append_swing_point(
-                        foot_id,
-                        feet_des_world[foot_id],
-                    )
-
-                # Keep the completed trajectory visible
-                # until this foot starts swinging again.
+                    relative = feet_plan[foot_id] - feet_plan[stance_id]
+                    self._append_swing_point(foot_id, relative)
+                    self._swing_anchor_world[foot_id] = feet_world[stance_id]
+                # Freeze the completed curve; do not move it during later DSP.
 
         self._swing_active[:] = swing_mask
         self._swing_time = t
@@ -703,64 +554,27 @@ class WalkVisualizer:
 
         scene.ngeom += 1
 
-    def _draw_swing_trajectory(
-        self,
-        scene,
-    ):
-        """Draw generated swing-foot reference in purple."""
-
+    def _draw_swing_trajectory(self, scene):
+        """Draw desired stance-relative swing trajectories in purple."""
         if not self.swing_enabled:
             return
 
-        # Draw the current desired position first.
-
+        # Reproject the whole path, not just its newest point.
+        points_world = [self._swing_world_points(i) for i in range(2)]
         for foot_id in range(2):
+            points = points_world[foot_id]
+            if self._swing_active[foot_id] and points:
+                self._draw_swing_marker(scene, points[-1])
 
-            history = self._swing_points[foot_id]
-
-            if (
-                self._swing_active[foot_id]
-                and len(history)
-            ):
-
-                self._draw_swing_marker(
-                    scene,
-                    history[-1],
-                )
-
-        # Active swing has priority over completed paths.
-
-        foot_order = sorted(
-            range(2),
-            key=lambda i: not self._swing_active[i],
-        )
-
+        foot_order = sorted(range(2), key=lambda i: not self._swing_active[i])
         for foot_id in foot_order:
-
-            points = list(
-                self._swing_points[foot_id]
-            )
-
-            if len(points) < 2:
-                continue
-
-            # Draw newest segments first.
-
-            for i in range(
-                len(points) - 1,
-                0,
-                -1,
-            ):
-
+            points = points_world[foot_id]
+            for i in range(len(points) - 1, 0, -1):
                 if scene.ngeom >= scene.maxgeom:
                     return
-
                 self._segment(
-                    scene,
-                    points[i - 1],
-                    points[i],
-                    self.SWING_TRAJECTORY_COLOR,
-                    self.SWING_TRAJECTORY_WIDTH,
+                    scene, points[i - 1], points[i],
+                    self.SWING_TRAJECTORY_COLOR, self.SWING_TRAJECTORY_WIDTH,
                 )
 
     # ==================================================
