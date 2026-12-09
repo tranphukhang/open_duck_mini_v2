@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import argparse
@@ -326,13 +327,24 @@ def load_actor(
 
 
 def validate_observation(obs):
-    for name, dim in (("policy", OBS_DIM), ("critic", CRITIC_OBS_DIM)):
+    for name, dim in (
+        ("policy", OBS_DIM),
+        ("critic", CRITIC_OBS_DIM),
+    ):
         value = obs[name]
         expected = (NUM_ENVS, dim)
+
         if value.shape != expected:
-            raise RuntimeError(f"Invalid {name} observation shape: expected {expected}, got {tuple(value.shape)}")
+            raise RuntimeError(
+                f"Invalid {name} observation shape: "
+                f"expected {expected}, "
+                f"got {tuple(value.shape)}"
+            )
+
         if not torch.isfinite(value).all():
-            raise FloatingPointError(f"{name} observation contains NaN/Inf.")
+            raise FloatingPointError(
+                f"{name} observation contains NaN/Inf."
+            )
 
 
 @torch.no_grad()
@@ -379,7 +391,10 @@ def run_headless(
     failure_count = 0
     timeout_count = 0
     reset_count = 0
+
+    # Separate SSP transitions from height update events.
     swing_count = 0
+    height_update_count = 0
 
     # --------------------------------------------------
     # Evaluation loop
@@ -429,8 +444,17 @@ def run_headless(
 
         parameter_sum += parameters.sum(dim=0)
 
+        # Count planned DSP -> SSP transitions.
+
         swing_count += int(
             output.swing_started.sum().item()
+        )
+
+        # Count all control ticks where the swing
+        # height update is allowed.
+
+        height_update_count += int(
+            output.swing_height_update_allowed.sum().item()
         )
 
         # Asymmetric Actor-Critic: validate both groups.
@@ -512,9 +536,28 @@ def run_headless(
         f"Episode timeouts: {timeout_count}"
     )
 
+    # Swing height adaptation statistics.
+
     print(
-        f"Swing height update events: {swing_count}"
+        f"SSP start events: {swing_count}"
     )
+
+    print(
+        f"Swing height update events: "
+        f"{height_update_count}"
+    )
+
+    print(
+        f"Height update allowed ratio: "
+        f"{height_update_count / (num_steps * NUM_ENVS):.4f}"
+    )
+
+    if swing_count > 0:
+
+        print(
+            f"Height updates per SSP: "
+            f"{height_update_count / swing_count:.4f}"
+        )
 
     pmean = parameter_sum / (
         num_steps * NUM_ENVS
