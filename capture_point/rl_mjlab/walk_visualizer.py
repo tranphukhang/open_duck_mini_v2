@@ -210,7 +210,7 @@ class WalkingDiagnostics:
         # Actual foot-site positions in World frame
         # ----------------------------------------------
 
-        # Reuse foot sites for wrench diagnostics and the swing anchor.
+        # Foot sites are used for wrench and support diagnostics.
 
         sites = to_numpy(
             data.site_xpos[
@@ -313,7 +313,6 @@ class WalkingDiagnostics:
             zmp_margin=margin,
 
             floor_z=floor_z,
-            feet_w=sites.copy(),
         )
 
 
@@ -327,7 +326,6 @@ class WalkingOverlay(ModelBasedVisualizer):
 
         super().__init__(
             zmp_enabled=True,
-            swing_enabled=True,
         )
 
         self.com_w = np.full(
@@ -446,21 +444,6 @@ class WalkingOverlay(ModelBasedVisualizer):
             scene.ngeom += 1
 
         # ----------------------------------------------
-        # Desired swing-foot trajectory (purple)
-        # ----------------------------------------------
-
-        # The trajectory is already expressed in World
-        # coordinates when stored in the base visualizer.
-        #
-        # Draw before potentially long ZMP histories.
-
-        if self.swing_enabled:
-
-            self._draw_swing_trajectory(
-                scene
-            )
-
-        # ----------------------------------------------
         # ZMP and support polygon
         # ----------------------------------------------
 
@@ -536,43 +519,20 @@ class WalkVisualizer(NativeMujocoViewer):
                 self.force_scale
             )
 
-        # No executed control transition yet.
-        # Do not record a swing trajectory sample.
-
-        self.update_walking_diagnostics(
-            record_swing=False
-        )
+        self.update_walking_diagnostics()
 
         self.viewer.sync(
             state_only=False
         )
 
-        print(
-
-            "Walking overlay ON: "
-
-            "CoM, ZMP, support polygon, "
-
-            "contact and external forces, "
-
-            "desired swing trajectory (purple)."
-        )
-
-        print(
-
-            "Swing reference: stance-relative; anchor updated at every control tick."
-        )
+        print("Walking overlay ON: CoM, ZMP, support polygon, contact and external forces.")
 
     # ==================================================
     # 5.2. Update walking diagnostics
     # ==================================================
 
     @torch.no_grad()
-    def update_walking_diagnostics(
-        self,
-        *,
-        record_swing=False,
-    ):
+    def update_walking_diagnostics(self):
 
         env = self.env.unwrapped
 
@@ -618,31 +578,6 @@ class WalkVisualizer(NativeMujocoViewer):
 
             self.diagnostics.read_com()
         )
-
-        # ----------------------------------------------
-        # Update desired swing-foot trajectory
-        # ----------------------------------------------
-
-        # Use relative desired swing-minus-stance positions. The
-        # environment origin cancels, so no env_origin is added.
-        # Do not record a stale output after a reset.
-
-        if (
-            record_swing
-            and self.overlay.swing_enabled
-            and time_s > 0.0
-        ):
-
-            output = (
-                env.model_based_manager.output
-            )
-
-            if output is not None:
-                self.overlay.update_swing_trajectory(
-                    time_s=time_s,
-                    output=output,
-                    feet_world=c["feet_w"],
-                )
 
         # ----------------------------------------------
         # Report first valid ZMP
@@ -695,19 +630,11 @@ class WalkVisualizer(NativeMujocoViewer):
 
             self.auto_reset_count += 1
 
-            # Clear all previous episode overlays,
-            # including the desired swing trajectory.
+            # Clear all previous episode overlays.
 
             self.overlay = WalkingOverlay()
 
-        # Record swing trajectory only when the
-        # current control transition was not followed
-        # by an automatic reset.
-
-        self.update_walking_diagnostics(
-
-            record_swing=not auto_reset,
-        )
+        self.update_walking_diagnostics()
 
         return True
 
@@ -774,10 +701,4 @@ class WalkVisualizer(NativeMujocoViewer):
 
         self.overlay = WalkingOverlay()
 
-        # No executed control transition after reset.
-        # Do not record any previous WalkOutput.
-
-        self.update_walking_diagnostics(
-
-            record_swing=False,
-        )
+        self.update_walking_diagnostics()

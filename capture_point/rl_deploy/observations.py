@@ -189,8 +189,7 @@ class ObservationBuilder:
             )
 
         # CPU estimator.update(data) uses world axes
-        # and zero origin. Do not use reanchored or
-        # planned foot positions from the walking core.
+        # and zero origin. Use measured, not planned foot positions.
 
         feet_b = (
             (feet[0] - p_w) @ R_wb

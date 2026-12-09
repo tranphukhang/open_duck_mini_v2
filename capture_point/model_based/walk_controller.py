@@ -1,10 +1,10 @@
 """Gait controller for Open Duck Mini V2, 50 Hz.
 
-Pipeline: batched GT tensors -> Scheduler -> Footstep/reanchor/CP -> ZMP/LIPM-MPC
+Pipeline: batched GT tensors -> Scheduler -> Footstep/CP -> ZMP/LIPM-MPC
           -> Swing -> Whole-Body IK -> joint position command.
 
 All references use {P}, with axes parallel to MuJoCo {W}.
-No direct MPC state feedback. GT affects CP and reanchor_x only.
+No direct MPC state feedback. GT affects CP.
 No mj_step() here: the runner advances physics between controller ticks.
 Reset reads base pose and joint angles once; WBIK retains its warm start.
 """
@@ -50,7 +50,6 @@ class WalkConfig:
     q_zmp: float = 1.0
     q_vel: float = 1e-3
     r_jerk: float = 1e-6
-    reanchor_x: bool = True
 
     ik_initial_iterations: int = 8
     ik_warm_iterations: int = 1
@@ -81,7 +80,6 @@ class WalkOutput:
     zmp: torch.Tensor             # (B,2), MPC-estimated ZMP at t_(k+1)
     zmp_ref: torch.Tensor         # (B,N,2), ZMP preview for MPC
     dcm_error: torch.Tensor       # (B,2), measured - planned at t_k
-    reanchor_dx: torch.Tensor     # (B,), shift of planned x at new step
     j_now: torch.Tensor          # (B,), step index at t_k
     valid: torch.Tensor          # (B,), finite GT and IK result
 
@@ -432,10 +430,10 @@ class WalkController:
 
     @torch.no_grad()
     def prepare_from_state(self, state: GroundTruthState, cmd) -> None:
-        """Prepare t_k errors AFTER the original reanchor, BEFORE policy action.
+        """Prepare t_k errors after updating the step, before policy action.
 
         Does not advance the MPC, IK, scheduler clock or physics. The planner
-        commits the step/reanchor exactly once here. Finish with step_prepared.
+        commits the new step exactly once here. Finish with step_prepared.
         """
         if not self.initialized:
             raise RuntimeError("Call reset_from_state or reset before prepare_from_state")
@@ -443,7 +441,6 @@ class WalkController:
             raise RuntimeError("A controller tick is already prepared")
         self._check_state(state)
         vel_cmd, cmd_valid = self._command(cmd)
-        cfg = self.cfg
         B = self.n
         t = self.scheduler.t
         # Invalid CUDA command rows hold the previous output and do not
@@ -451,23 +448,16 @@ class WalkController:
         gt = GroundTruthState(state.com_pos, state.com_vel, state.feet_pos,
                               state.com_relative_to_feet, state.valid & cmd_valid)
 
-        # 2. Contact scheduler + commit new landing + x reanchor.
+        # 2. Contact scheduler + commit new landing.
         j_now = self.scheduler.step_index(t)
         stance = self.scheduler.stance_feet(j_now)
         new_step = self.scheduler.new_step_event(j_now, self.last_step)
         self.planner.update_new_step(j_now, new_step, stance, vel_cmd)
-        if cfg.reanchor_x:
-            reanchor_dx = self.planner.reanchor_x(
-                j_now, new_step, stance, gt.com_relative_to_feet,
-                gt.valid, self.com_state,
-            )
-        else:
-            reanchor_dx = torch.zeros(B, device=self.device)
         self.last_step = j_now.clone()
 
         # 3. Express measured CoM in the *planner's* coordinate convention.
         # Planned support foot + (GT CoM - GT foot); use prior tick's contact,
-        # exactly as author's walker. This remains consistent after reanchor.
+        # as in the support-relative Capture Point convention.
         plan_feet = self.planner.feet_start
         support = self.contact.float()
         measured_com_plan = (
@@ -489,7 +479,7 @@ class WalkController:
         )
         self.com_position_error.copy_(measured_com_plan[:, :2] - self.com_state[:, :, 0])
         self.com_velocity_error.copy_(measured_vel[:, :2] - self.com_state[:, :, 1])
-        self._prepared_tick = (gt, vel_cmd, t, j_now, stance, reanchor_dx, dcm_error)
+        self._prepared_tick = (gt, vel_cmd, t, j_now, stance, dcm_error)
 
     @torch.no_grad()
     def step_prepared(self, *, cp_gain=None, swing_height=None) -> WalkOutput:
@@ -501,7 +491,7 @@ class WalkController:
         """
         if self._prepared_tick is None:
             raise RuntimeError("Call prepare_from_state before step_prepared")
-        gt, vel_cmd, t, j_now, stance, reanchor_dx, dcm_error = self._prepared_tick
+        gt, vel_cmd, t, j_now, stance, dcm_error = self._prepared_tick
         cfg = self.cfg
         B = self.n
         b = torch.arange(B, device=self.device)
@@ -548,7 +538,7 @@ class WalkController:
             footsteps, j_base, self.scheduler,
         )
         # LIPM-MPC is open-loop in the CoM state: no GT position/velocity
-        # feedback injection. Ground Truth only affects CP and reanchor_x.
+        # feedback injection. Ground Truth affects CP.
         vref = vel_cmd[:, None, :].expand(-1, cfg.horizon, -1)
         self.com_state = self.mpc.step(self.com_state, zmp_ref, vref)
 
@@ -622,7 +612,7 @@ class WalkController:
         return WalkOutput(
             q_cmd=q_cmd, q_ik=q_ik, com_des=com_des, feet_des=feet_des,
             contact=contact_next, zmp=zmp, zmp_ref=zmp_ref,
-            dcm_error=dcm_error, reanchor_dx=reanchor_dx,
+            dcm_error=dcm_error,
             j_now=j_now, valid=valid,
             cp_time=cp_time,
             cp_raw=correction_raw,

@@ -658,15 +658,6 @@ def parse_args(
     )
 
     parser.add_argument(
-        "--no-swing-visual",
-        action="store_true",
-        help=(
-            "Disable desired swing-foot trajectory "
-            "visualization"
-        ),
-    )
-
-    parser.add_argument(
         "--opaque-robot",
         action="store_true",
         help=(
@@ -820,7 +811,6 @@ def run(
 
         else WalkVisualizer(
             zmp_enabled=not args.no_zmp_visual,
-            swing_enabled=not args.no_swing_visual,
         )
     )
 
@@ -829,13 +819,6 @@ def run(
         walk_visualizer is not None
 
         and walk_visualizer.zmp_enabled
-    )
-
-    swing_visual_enabled = (
-
-        walk_visualizer is not None
-
-        and walk_visualizer.swing_enabled
     )
 
     # No duplicate wrench measurement if full plotting
@@ -951,17 +934,6 @@ def run(
         f"{'ON' if zmp_visual_enabled else 'OFF'}"
     )
 
-    print(
-        "Desired swing trajectory visualization: "
-        f"{'ON (purple)' if swing_visual_enabled else 'OFF'}"
-    )
-
-    if swing_visual_enabled:
-
-        print(
-            "Swing reference: stance-relative; anchor updated at every control tick."
-        )
-
     print("=" * 65)
 
     actuator.print_info()
@@ -1014,7 +986,6 @@ def run(
     min_base_z = math.inf
 
     max_actuator_torque = 0.0
-    max_reanchor_dx = 0.0
 
     last_report = -1
 
@@ -1230,22 +1201,7 @@ def run(
                 )
 
             # ------------------------------------------
-            # 7. Desired swing trajectory visualization
-            # ------------------------------------------
-
-            # Display the planned swing-minus-stance path using the
-            # measured stance position as a continuously updated anchor.
-
-            if swing_visual_enabled:
-
-                walk_visualizer.update_swing_trajectory(
-                    time_s=elapsed,
-                    output=out,
-                    feet_world=np.asarray(data.site_xpos[foot_site_ids], dtype=np.float64),
-                )
-
-            # ------------------------------------------
-            # 8. Read measured World-frame positions
+            # 7. Read measured World-frame positions
             # ------------------------------------------
 
             # These measurements are used for CoM tracking
@@ -1262,7 +1218,7 @@ def run(
             )
 
             # ------------------------------------------
-            # 9. CoM tracking performance
+            # 8. CoM tracking performance
             # ------------------------------------------
 
             # Same support-foot anchoring as WalkPlotter,
@@ -1340,16 +1296,6 @@ def run(
                 ),
             )
 
-            max_reanchor_dx = max(
-                max_reanchor_dx,
-                float(
-                    out.reanchor_dx
-                    .abs()
-                    .max()
-                    .item()
-                ),
-            )
-
             num_valid += int(
                 bool(out.valid[0])
             )
@@ -1357,7 +1303,7 @@ def run(
             num_run += 1
 
             # ------------------------------------------
-            # 10. Render MuJoCo viewer
+            # 9. Render MuJoCo viewer
             # ------------------------------------------
 
             if (
@@ -1405,7 +1351,7 @@ def run(
                     time.sleep(sleep_s)
 
             # ------------------------------------------
-            # 11. Terminal diagnostics
+            # 10. Terminal diagnostics
             # ------------------------------------------
 
             sec = int(elapsed)
@@ -1478,11 +1424,6 @@ def run(
             print(
                 f"Peak sampled |qfrc_actuator|: "
                 f"{max_actuator_torque:.5f} N*m"
-            )
-
-            print(
-                f"Max |reanchor_x|: "
-                f"{max_reanchor_dx:.5f} m"
             )
 
             print(

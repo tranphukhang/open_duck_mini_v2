@@ -54,7 +54,7 @@ class ModelBasedManager:
     def _update_observation_buffers(self, state):
         controller = self.controller
         scheduler = controller.scheduler
-        # The DCM errors below were prepared AFTER reanchor at t_k.
+        # DCM errors are prepared at t_k before the policy action.
         omega = controller.capture_point.omega
         self.dcm_error.copy_(
             controller.com_position_error + controller.com_velocity_error / omega

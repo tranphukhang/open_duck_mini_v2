@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import warnings
 from pathlib import Path
 
 import mujoco
@@ -44,6 +45,15 @@ class AdaptiveController:
             meta["control"]["walk_config"]
         )
 
+        legacy_reanchor = values.pop("reanchor_x", False)
+        if legacy_reanchor:
+            warnings.warn(
+                "This policy was exported with X reanchor enabled. "
+                "The current controller no longer implements it. "
+                "Evaluate again or retrain and export for this configuration.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         for key in (
             "step_gain",
             "step_deadzone",

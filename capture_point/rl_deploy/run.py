@@ -115,12 +115,6 @@ def parse_args(argv=None):
     )
 
     p.add_argument(
-        "--no-swing-visual",
-        action="store_true",
-        help="Disable desired swing-foot trajectory visualization.",
-    )
-
-    p.add_argument(
         "--opaque-robot",
         action="store_true",
     )
@@ -474,7 +468,6 @@ def run(argv=None):
 
             zmp_enabled=not args.no_zmp_visual,
 
-            swing_enabled=not args.no_swing_visual,
         )
     )
 
@@ -483,13 +476,6 @@ def run(argv=None):
         visual is not None
 
         and visual.zmp_enabled
-    )
-
-    swing_enabled = (
-
-        visual is not None
-
-        and visual.swing_enabled
     )
 
     # Avoid duplicate wrench measurements when
@@ -577,17 +563,6 @@ def run(argv=None):
         "ZMP visualization: "
         f"{'ON' if zmp_enabled else 'OFF'}"
     )
-
-    print(
-        "Desired swing trajectory visualization: "
-        f"{'ON (purple)' if swing_enabled else 'OFF'}"
-    )
-
-    if swing_enabled:
-
-        print(
-            "Swing reference: stance-relative; anchor updated at every control tick."
-        )
 
     actuator.print_info()
 
@@ -963,22 +938,7 @@ def run(argv=None):
                     )
 
                 # --------------------------------------
-                # 9. Update desired swing trajectory
-                # --------------------------------------
-
-                # Display the generated stance-relative trajectory,
-                # anchored to the measured stance at each control tick.
-
-                if swing_enabled:
-
-                    visual.update_swing_trajectory(
-                        time_s=elapsed,
-                        output=out,
-                        feet_world=np.asarray(data.site_xpos[list(controller.estimator.foot_site_ids)], dtype=np.float64),
-                    )
-
-                # --------------------------------------
-                # 10. Update MuJoCo viewer
+                # 9. Update MuJoCo viewer
                 # --------------------------------------
 
                 if (
@@ -1030,7 +990,7 @@ def run(argv=None):
                         time.sleep(sleep_s)
 
                 # --------------------------------------
-                # 11. Terminal diagnostics
+                # 10. Terminal diagnostics
                 # --------------------------------------
 
                 sec = int(
@@ -1064,7 +1024,7 @@ def run(argv=None):
                     )
 
                 # --------------------------------------
-                # 12. Fall detection
+                # 11. Fall detection
                 # --------------------------------------
 
                 if tilt > 60.0:

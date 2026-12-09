@@ -42,19 +42,6 @@ class FootstepPlanner:
         self.nominal_landing = torch.where(new_step[:, None], land, self.nominal_landing)
         self.updated_landing = torch.where(new_step[:, None], land, self.updated_landing)
 
-    # Reanchor theo X: giữ nguyên thuật toán cũ.
-    def reanchor_x(self, j_now, new_step, stance, com_relative_to_feet, fk_valid, com_state):
-        swing = 1 - stance
-        b = torch.arange(self.feet_start.shape[0], device=self.feet_start.device)
-        landed_x = self.feet_start[b, swing, 0] + com_relative_to_feet[b, swing, 0] - com_relative_to_feet[b, stance, 0]
-        condition = new_step & (j_now > 0) & fk_valid
-        delta_x = torch.where(condition, landed_x - self.feet_start[b, stance, 0], torch.zeros_like(landed_x))
-        self.feet_start[:, :, 0] += delta_x[:, None]
-        self.nominal_landing[:, 0] += delta_x
-        self.updated_landing[:, 0] += delta_x
-        com_state[:, 0, 0] += delta_x
-        return delta_x
-
     def set_landing(self, corrected_landing, allow_adjust):
         self.updated_landing = torch.where(allow_adjust[:, None], corrected_landing, self.updated_landing)
 
