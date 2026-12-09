@@ -19,8 +19,8 @@ class SwingTrajectoryGenerator:
         s = ((local_next - self.ds_duration) / self.swing_duration).clamp(0.0, 1.0)
         sigma = self.smoothstep(s)
         sw_pos = start + (end - start) * sigma[:, None]
-        # The controller latches this value at SSP entry. Keep the original
-        # sixth-order vertical trajectory and its boundary conditions.
+        # The controller updates swing height during the first half of SSP.
+        # Keep the original sixth-order vertical trajectory and its boundary conditions.
         h = self.swing_height if swing_height is None else torch.as_tensor(
             swing_height, device=start.device, dtype=start.dtype,
         )
