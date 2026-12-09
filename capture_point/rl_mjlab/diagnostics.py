@@ -39,7 +39,7 @@ class RolloutDiagnostics:
         self.samples = []
 
     @torch.no_grad()
-    def record(self, mean, std, raw_action, output, gain_delta):
+    def record(self, mean, std, raw_action, output, gain_delta, height_delta):
         if raw_action.ndim != 2 or raw_action.shape[1] != ACTION_DIM:
             raise ValueError(f"Invalid raw action shape: {raw_action.shape}")
         if mean.shape != raw_action.shape:
@@ -55,7 +55,9 @@ class RolloutDiagnostics:
             "gain": output.cp_gain.detach().clone(),
             "gain_delta": gain_delta.detach().clone(),
             "height": output.swing_height.detach().clone(),
+            "height_delta": height_delta.detach().clone(),
             "swing_started": output.swing_started.detach().clone(),
+            "height_update_allowed": output.swing_height_update_allowed.detach().clone(),
             "allowed": output.cp_adjust_allowed.detach().clone(),
             "limited": output.cp_limited.detach().clone(),
             "deadzone": output.cp_deadzone.detach().clone(),
@@ -88,9 +90,12 @@ class RolloutDiagnostics:
         mean, std, raw = data["mean"], data["std"], data["raw"]
         gain, height = data["gain"], data["height"]
         gain_delta = data["gain_delta"]
+        height_delta_mm = 1000.0 * data["height_delta"]
         bounded = bound_action(raw)
         bounded_mean = bound_action(mean)
         swing = data["swing_started"].bool()
+        height_update = data["height_update_allowed"].bool()
+        intra_swing_update = height_update & ~swing
         allowed = data["allowed"].bool()
         limited, deadzone, landing = data["limited"], data["deadzone"], data["landing"]
         limit = limited.new_tensor(step_limit)
@@ -122,12 +127,16 @@ class RolloutDiagnostics:
             moments("Action", f"bounded_{name}", bounded[:, i])
             metrics[f"Adaptive/tanh_saturation_ratio_{name}"] = average(bounded[:, i].abs() >= TANH_SAT_THRESHOLD)
         metrics["Adaptive/tanh_saturation_ratio_any"] = average((bounded.abs() >= TANH_SAT_THRESHOLD).any(dim=1))
-        # h is ignored outside SSP entry. Also report statistics for decisions
-        # that actually selected the next swing height.
+        # Keep SSP-entry statistics for comparison with the original baseline.
         metrics["Actor/mean_action_h_at_swing_start"] = conditional_average(mean[:, 2], swing)
         metrics["Actor/mean_tanh_upper_sat_ratio_h_at_swing_start"] = conditional_average(bounded_mean[:, 2] >= TANH_SAT_THRESHOLD, swing)
         metrics["Actor/mean_tanh_lower_sat_ratio_h_at_swing_start"] = conditional_average(bounded_mean[:, 2] <= -TANH_SAT_THRESHOLD, swing)
         metrics["Adaptive/tanh_saturation_ratio_h_at_swing_start"] = conditional_average(bounded[:, 2].abs() >= TANH_SAT_THRESHOLD, swing)
+        # Height decisions are active throughout the first half of SSP.
+        metrics["Actor/mean_action_h_at_height_update"] = conditional_average(mean[:, 2], height_update)
+        metrics["Actor/mean_tanh_upper_sat_ratio_h_at_height_update"] = conditional_average(bounded_mean[:, 2] >= TANH_SAT_THRESHOLD, height_update)
+        metrics["Actor/mean_tanh_lower_sat_ratio_h_at_height_update"] = conditional_average(bounded_mean[:, 2] <= -TANH_SAT_THRESHOLD, height_update)
+        metrics["Adaptive/tanh_saturation_ratio_h_at_height_update"] = conditional_average(bounded[:, 2].abs() >= TANH_SAT_THRESHOLD, height_update)
         metrics["Adaptive/mean_gain_rate_l2"] = average(gain_delta.square().sum(dim=1))
 
         for i, axis in enumerate(AXIS_NAMES):
@@ -143,13 +152,21 @@ class RolloutDiagnostics:
             metrics[f"CapturePoint/mean_abs_correction_{axis}"] = conditional_average(limited[:, i].abs(), allowed)
             # Actual planner offset includes y-width guard and any held target.
             metrics[f"CapturePoint/mean_abs_landing_offset_{axis}"] = average(landing[:, i].abs())
-        # Main height statistics are event-weighted, not dwell-time-weighted.
-        selected_height = height[swing]
+        # Main height statistics are weighted by eligible update ticks.
+        selected_height = height[height_update]
         moments("Adaptive", "swing_height", selected_height)
         moments("Adaptive", "held_swing_height", height)
         metrics["Adaptive/height_lower_bound_ratio"] = average(selected_height <= SWING_HEIGHT_MIN + BOUND_TOL)
         metrics["Adaptive/height_upper_bound_ratio"] = average(selected_height >= SWING_HEIGHT_MAX - BOUND_TOL)
-        metrics["Adaptive/swing_update_count"] = swing.float().sum()
+        metrics["Adaptive/swing_start_count"] = swing.float().sum()
+        metrics["Adaptive/swing_update_count"] = height_update.float().sum()
+        metrics["Adaptive/height_update_allowed_ratio"] = average(height_update)
+        metrics["Adaptive/mean_abs_height_delta_mm"] = conditional_average(height_delta_mm.abs(), height_update)
+        metrics["Adaptive/rms_height_delta_mm"] = conditional_average(height_delta_mm.square(), height_update).sqrt()
+        # Exclude SSP entry to isolate changes while the foot is already swinging.
+        metrics["Adaptive/mean_abs_height_delta_intra_ssp_mm"] = conditional_average(height_delta_mm.abs(), intra_swing_update)
+        metrics["Adaptive/rms_height_delta_intra_ssp_mm"] = conditional_average(height_delta_mm.square(), intra_swing_update).sqrt()
+        metrics["Adaptive/mean_abs_height_delta_held_mm"] = conditional_average(height_delta_mm.abs(), ~height_update)
         metrics["CapturePoint/adjust_allowed_ratio"] = average(allowed)
         metrics["CapturePoint/adjust_allowed_count"] = allowed.float().sum()
         metrics["Adaptive/rollout_sample_count"] = raw.new_tensor(raw.shape[0])
@@ -162,7 +179,7 @@ TRACE_FIELDS = (
     "requested_action_kx", "requested_action_ky", "requested_action_h",
     "requested_gain_x", "requested_gain_y", "requested_height_m",
     "gain_x", "gain_y", "gain_delta_x", "gain_delta_y", "gain_rate_l2",
-    "swing_height_m", "swing_started",
+    "swing_height_m", "swing_started", "swing_height_update_allowed", "height_delta_m",
     "cp_adjust_allowed", "cp_raw_x_m", "cp_raw_y_m",
     "cp_deadzone_x_m", "cp_deadzone_y_m", "cp_limited_x_m", "cp_limited_y_m",
     "cp_landing_offset_x_m", "cp_landing_offset_y_m",
@@ -190,7 +207,7 @@ class EvaluationTrace:
         self.file.flush()
 
     @torch.no_grad()
-    def record(self, action, output, reward, dones, extras, gain_delta):
+    def record(self, action, output, reward, dones, extras, gain_delta, height_delta):
         if action.shape != (1, ACTION_DIM):
             raise ValueError("Evaluation trace requires exactly one environment")
         requested = bound_action(action)
@@ -204,7 +221,9 @@ class EvaluationTrace:
             output.cp_time[0:1], action[0], requested[0], gain_request[0],
             height_request[0:1], output.cp_gain[0], gain_delta[0],
             gain_delta[0].square().sum().reshape(1), output.swing_height[0:1],
-            output.swing_started[0:1].float(), output.cp_adjust_allowed[0:1].float(),
+            output.swing_started[0:1].float(),
+            output.swing_height_update_allowed[0:1].float(), height_delta[0:1],
+            output.cp_adjust_allowed[0:1].float(),
             output.cp_raw[0], output.cp_deadzone[0], output.cp_limited[0],
             output.cp_landing_offset[0], output.dcm_error[0], output.valid[0:1].float(),
             dones.reshape(-1)[0:1].float(), time_outs.reshape(-1)[0:1].float(),
@@ -248,6 +267,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     reset_times = np.unique(np.concatenate((reset_times, manual_reset_times)))
     reset_times = reset_times[(reset_times > t[0]) & (reset_times < t[-1])]
     swing = data["swing_started"] > 0.5
+    height_update = data["swing_height_update_allowed"] > 0.5
 
     def finish(fig, axes, filename):
         for ax in axes:
@@ -283,8 +303,9 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
         ax.set_ylabel(f"K_{axis}")
     ax = axes[2]
     ax.plot(t, 1000.0 * data["requested_height_m"], alpha=0.5, label="Requested height")
-    ax.step(t, 1000.0 * data["swing_height_m"], where="post", label="Latched height")
-    ax.scatter(t[swing], 1000.0 * data["swing_height_m"][swing], s=10, label="SSP entry")
+    ax.step(t, 1000.0 * data["swing_height_m"], where="post", label="Applied height")
+    ax.scatter(t[height_update], 1000.0 * data["swing_height_m"][height_update], s=10, label="Height update allowed")
+    ax.scatter(t[swing], 1000.0 * data["swing_height_m"][swing], s=24, marker="x", label="SSP entry")
     ax.axhline(1000.0 * SWING_HEIGHT_NOMINAL, ls="--", color="0.4", label="Nominal height")
     ax.set_ylabel("Swing height (mm)")
     height_pad_mm = 50.0 * (SWING_HEIGHT_MAX - SWING_HEIGHT_MIN)
@@ -300,6 +321,17 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     axes[2].plot(t, data["gain_rate_l2"], label="Gain rate L2")
     axes[2].set_ylabel("Squared gain change")
     finish(fig, axes, "gain_rate.png")
+
+    fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
+    fig.suptitle(f"{mode}: applied swing height change per control tick")
+    delta_mm = 1000.0 * data["height_delta_m"]
+    axes[0].plot(t, delta_mm, label="Applied height change")
+    axes[0].scatter(t[swing], delta_mm[swing], s=20, marker="x", label="SSP entry")
+    axes[0].set_ylabel("Delta h (mm/tick)")
+    axes[1].step(t, height_update.astype(float), where="post", label="Height update allowed")
+    axes[1].set_yticks([0, 1])
+    axes[1].set_ylabel("Update allowed")
+    finish(fig, axes, "swing_height_rate.png")
 
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
     fig.suptitle(f"{mode}: Capture Point correction")
@@ -352,17 +384,19 @@ class DiagnosticVecEnv(RslRlVecEnvWrapper):
             # Read prior applied gains before stepping. Auto-reset may clear
             # term histories, but WalkOutput retains the executed transition.
             previous_gain = term.current_gain.detach().clone()
+            previous_height = self.unwrapped.model_based_manager.controller.applied_swing_height.detach().clone()
         result = super().step(actions)
         if self.rollout_diagnostics is not None or self.evaluation_trace is not None:
             output = self.unwrapped.model_based_manager.output
             if output is None:
                 raise RuntimeError("Missing executed Model-Based output")
             gain_delta = output.cp_gain - previous_gain
+            height_delta = output.swing_height - previous_height
             if self.rollout_diagnostics is not None:
-                self.rollout_diagnostics.record(mean, std, actions, output, gain_delta)
+                self.rollout_diagnostics.record(mean, std, actions, output, gain_delta, height_delta)
             else:
                 _, reward, dones, extras = result
-                self.evaluation_trace.record(actions, output, reward, dones, extras, gain_delta)
+                self.evaluation_trace.record(actions, output, reward, dones, extras, gain_delta, height_delta)
         return result
 
     def finish_diagnostics(self):
