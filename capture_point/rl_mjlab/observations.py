@@ -37,15 +37,6 @@ def previous_requested_action(env: ModelBasedEnv) -> torch.Tensor:
     return env.action_manager.get_term("adaptive_action").requested_action
 
 
-def applied_swing_height(env: ModelBasedEnv) -> torch.Tensor:
-    """Currently applied swing height (m).
-
-    Updated during the first half of planned SSP and held
-    during the second half of SSP and throughout DSP.
-    """
-    return env.model_based_manager.controller.applied_swing_height.unsqueeze(-1)
-
-
 def actual_foot_contacts(env: ModelBasedEnv) -> torch.Tensor:
     """Actual contacts in [left, right] order; critic only."""
     sensor = env.scene[FOOT_CONTACT_SENSOR_NAME]
