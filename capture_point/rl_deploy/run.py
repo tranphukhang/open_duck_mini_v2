@@ -1,4 +1,3 @@
-
 """Standalone ONNX adaptive walking on MuJoCo CPU (no MJLab).
 
 Reuse the model-based BAM interface, velocity ramp, keyboard push,
@@ -43,6 +42,10 @@ from ..model_based.walk_visualizer import WalkVisualizer
 
 CASE_NAME = "V6 - BAM M5 + ONNX Adaptive CP/Swing"
 
+
+# ==========================================================
+# 1. COMMAND-LINE ARGUMENTS
+# ==========================================================
 
 def parse_args(argv=None):
 
@@ -111,6 +114,12 @@ def parse_args(argv=None):
     )
 
     p.add_argument(
+        "--no-swing-visual",
+        action="store_true",
+        help="Disable desired swing-foot trajectory visualization.",
+    )
+
+    p.add_argument(
         "--opaque-robot",
         action="store_true",
     )
@@ -153,6 +162,10 @@ def parse_args(argv=None):
 
     return a
 
+
+# ==========================================================
+# 2. EVALUATION PLOTS
+# ==========================================================
 
 def plot_results(
     plotter,
@@ -295,7 +308,7 @@ def plot_results(
 
         if i == 2:
 
-            # Mark all ticks where the requested swing
+            # Mark ticks where the requested swing
             # height is allowed to update the trajectory.
 
             ax.scatter(
@@ -341,12 +354,16 @@ def plot_results(
     plt.show(block=True)
 
 
+# ==========================================================
+# 3. SIMULATION RUNNER
+# ==========================================================
+
 def run(argv=None):
 
     args = parse_args(argv)
 
     # --------------------------------------------------
-    # Load ONNX Actor
+    # 3.1. Load ONNX Actor
     # --------------------------------------------------
 
     policy = OnnxPolicy(
@@ -364,7 +381,7 @@ def run(argv=None):
         )
 
     # --------------------------------------------------
-    # Initialize MuJoCo and BAM
+    # 3.2. Initialize MuJoCo and BAM
     # --------------------------------------------------
 
     xml = find_mjcf(
@@ -390,6 +407,10 @@ def run(argv=None):
 
     actuator.reset()
 
+    # --------------------------------------------------
+    # 3.3. Initialize adaptive controller
+    # --------------------------------------------------
+
     adaptive = AdaptiveController(
         model,
         policy,
@@ -404,7 +425,7 @@ def run(argv=None):
     nsub = adaptive.nsub
 
     # --------------------------------------------------
-    # Velocity reference and simulation duration
+    # 3.4. Velocity reference and simulation duration
     # --------------------------------------------------
 
     try:
@@ -426,13 +447,23 @@ def run(argv=None):
 
     base_id = controller.estimator.base_id
 
+    # Foot-site order: left, right.
+    # These indices are used only for visualization.
+
+    foot_site_ids = list(
+        controller.estimator.foot_site_ids
+    )
+
     # --------------------------------------------------
-    # Plotter and visualizer
+    # 3.5. Plotter and visualizer
     # --------------------------------------------------
 
     plotter = (
+
         None
+
         if args.no_plot
+
         else WalkPlotter(
             controller,
             case_name=CASE_NAME,
@@ -440,21 +471,42 @@ def run(argv=None):
     )
 
     visual = (
+
         None
+
         if args.no_gui
+
         else WalkVisualizer(
-            zmp_enabled=not args.no_zmp_visual
+
+            zmp_enabled=not args.no_zmp_visual,
+
+            swing_enabled=not args.no_swing_visual,
         )
     )
 
     zmp_enabled = (
+
         visual is not None
+
         and visual.zmp_enabled
     )
 
+    swing_enabled = (
+
+        visual is not None
+
+        and visual.swing_enabled
+    )
+
+    # Avoid duplicate wrench measurements when
+    # the full model-based plotter is enabled.
+
     support_reader = plotter
 
-    if zmp_enabled and support_reader is None:
+    if (
+        zmp_enabled
+        and support_reader is None
+    ):
 
         support_reader = WalkPlotter(
             controller,
@@ -462,12 +514,15 @@ def run(argv=None):
         )
 
     # --------------------------------------------------
-    # Keyboard external disturbance
+    # 3.6. Keyboard external disturbance
     # --------------------------------------------------
 
     push = (
+
         None
+
         if args.no_gui
+
         else KeyboardPush(
             model,
             base_id,
@@ -488,7 +543,7 @@ def run(argv=None):
         )
 
     # --------------------------------------------------
-    # Simulation information
+    # 3.7. Simulation information
     # --------------------------------------------------
 
     print(
@@ -524,6 +579,16 @@ def run(argv=None):
         "held during second half of SSP and DSP."
     )
 
+    print(
+        "ZMP visualization: "
+        f"{'ON' if zmp_enabled else 'OFF'}"
+    )
+
+    print(
+        "Desired swing trajectory visualization: "
+        f"{'ON (purple)' if swing_enabled else 'OFF'}"
+    )
+
     actuator.print_info()
 
     if push is not None:
@@ -536,24 +601,31 @@ def run(argv=None):
         )
 
     # --------------------------------------------------
-    # Evaluation buffers
+    # 3.8. Evaluation buffers
     # --------------------------------------------------
 
     times = []
+
     requested = []
+
     applied = []
 
     swing_started_history = []
+
     height_update_history = []
 
     swing_start_count = 0
+
     height_update_count = 0
 
     min_z = math.inf
+
     max_tilt = 0.0
+
     peak_torque = 0.0
 
     vel_sq = 0.0
+
     last_report = -1
 
     stopped = "completed"
@@ -561,7 +633,7 @@ def run(argv=None):
     t0 = float(data.time)
 
     # --------------------------------------------------
-    # Simulation loop
+    # 3.9. Simulation loop
     # --------------------------------------------------
 
     with viewer_ctx as viewer:
@@ -582,7 +654,9 @@ def run(argv=None):
                         ] = 1
 
                     viewer.cam.azimuth = 145.0
+
                     viewer.cam.elevation = -20.0
+
                     viewer.cam.distance = 1.0
 
                     viewer.cam.lookat[:] = [
@@ -607,6 +681,7 @@ def run(argv=None):
                 ):
 
                     stopped = "viewer closed"
+
                     break
 
                 start = time.perf_counter()
@@ -618,11 +693,17 @@ def run(argv=None):
                 # --------------------------------------
 
                 cmd = velocity_reference(
+
                     t,
+
                     args.vx,
+
                     0.0,
+
                     args.duration,
+
                     ramp_up,
+
                     ramp_down,
                 )
 
@@ -636,11 +717,14 @@ def run(argv=None):
                 )
 
                 req = (
+
                     adaptive.last_requested_parameters[0]
+
                     .copy()
                 )
 
                 app = np.r_[
+
                     out.cp_gain[0]
                     .detach()
                     .cpu()
@@ -654,6 +738,7 @@ def run(argv=None):
                 # --------------------------------------
 
                 actuator.set_position_target(
+
                     out.q_cmd[0]
                     .detach()
                     .cpu()
@@ -684,9 +769,13 @@ def run(argv=None):
                 # --------------------------------------
 
                 if not math.isclose(
+
                     float(data.time) - physics_start,
+
                     dt,
+
                     abs_tol=1e-8,
+
                     rel_tol=0,
                 ):
 
@@ -695,13 +784,18 @@ def run(argv=None):
                     )
 
                 if (
+
                     not np.isfinite(data.qpos).all()
+
                     or not np.isfinite(data.qvel).all()
                 ):
 
                     raise FloatingPointError(
                         "Non-finite physics state."
                     )
+
+                # Refresh post-physics Cartesian
+                # positions and subtree velocity.
 
                 mujoco.mj_forward(
                     model,
@@ -716,12 +810,18 @@ def run(argv=None):
                 elapsed = float(data.time) - t0
 
                 com_vel = np.array(
-                    data.subtree_linvel[base_id, :2],
+
+                    data.subtree_linvel[
+                        base_id, :2
+                    ],
+
                     copy=True,
                 )
 
                 err = (
+
                     com_vel
+
                     - np.asarray(cmd)
                 )
 
@@ -734,7 +834,9 @@ def run(argv=None):
                 # --------------------------------------
 
                 times.append(t)
+
                 requested.append(req)
+
                 applied.append(app)
 
                 started = bool(
@@ -766,19 +868,27 @@ def run(argv=None):
                 # --------------------------------------
 
                 min_z = min(
+
                     min_z,
+
                     float(
                         data.xpos[base_id, 2]
                     ),
                 )
 
                 tilt = math.degrees(
+
                     math.acos(
+
                         float(
+
                             np.clip(
+
                                 data.xmat[base_id]
                                 .reshape(3, 3)[2, 2],
+
                                 -1,
+
                                 1,
                             )
                         )
@@ -791,8 +901,11 @@ def run(argv=None):
                 )
 
                 peak_torque = max(
+
                     peak_torque,
+
                     float(
+
                         np.abs(
                             data.qfrc_actuator
                         ).max()
@@ -829,11 +942,17 @@ def run(argv=None):
                     )
 
                     visual.update_zmp(
+
                         elapsed,
+
                         active,
+
                         polygon,
+
                         zmp,
+
                         float(
+
                             data.geom_xpos[
                                 support_reader.floor_geom_id,
                                 2,
@@ -842,11 +961,50 @@ def run(argv=None):
                     )
 
                 # --------------------------------------
-                # 9. Update MuJoCo viewer
+                # 9. Update desired swing trajectory
+                # --------------------------------------
+
+                # The generated trajectory is obtained
+                # directly from WalkOutput.feet_des.
+                #
+                # Planned contacts identify the swing
+                # and stance feet.
+                #
+                # Measured foot-site positions are used
+                # only to transform the reference from
+                # planning frame P to World frame W.
+                #
+                # The visualizer keeps the translation
+                # fixed during each SSP.
+
+                if swing_enabled:
+
+                    feet_world = np.asarray(
+
+                        data.site_xpos[
+                            foot_site_ids
+                        ],
+
+                        dtype=np.float64,
+                    )
+
+                    visual.update_swing_trajectory(
+
+                        time_s=elapsed,
+
+                        output=out,
+
+                        feet_world=feet_world,
+                    )
+
+                # --------------------------------------
+                # 10. Update MuJoCo viewer
                 # --------------------------------------
 
                 if (
+
                     viewer is not None
+
                     and viewer.is_running()
                 ):
 
@@ -855,9 +1013,13 @@ def run(argv=None):
                     )
 
                     visual.update_external_force(
+
                         data.subtree_com[base_id],
+
                         force,
+
                         key,
+
                         nominal_force=PUSH_FORCE,
                     )
 
@@ -874,7 +1036,9 @@ def run(argv=None):
                     viewer.sync()
 
                     sleep_s = (
+
                         dt / args.speed
+
                         - (
                             time.perf_counter()
                             - start
@@ -886,7 +1050,7 @@ def run(argv=None):
                         time.sleep(sleep_s)
 
                 # --------------------------------------
-                # 10. Terminal diagnostics
+                # 11. Terminal diagnostics
                 # --------------------------------------
 
                 sec = int(
@@ -894,31 +1058,43 @@ def run(argv=None):
                 )
 
                 if (
+
                     sec > last_report
+
                     and sec % 2 == 0
                 ):
 
                     last_report = sec
 
                     print(
+
                         f"t={elapsed:5.2f} s | "
+
                         f"vx_ref={cmd[0]:+.3f} | "
+
                         f"vx_CoM={com_vel[0]:+.3f} m/s | "
+
                         f"Kx={app[0]:.3f} "
+
                         f"Ky={app[1]:.3f} | "
+
                         f"h={1000 * app[2]:.2f} mm | "
+
                         f"tilt={tilt:.1f} deg"
                     )
 
                 # --------------------------------------
-                # 11. Fall detection
+                # 12. Fall detection
                 # --------------------------------------
 
                 if tilt > 60.0:
 
                     stopped = (
+
                         f"fall detected at "
+
                         f"{elapsed:.3f} s "
+
                         f"(tilt={tilt:.1f} deg)"
                     )
 
@@ -937,7 +1113,9 @@ def run(argv=None):
                 visual.update_external_force()
 
                 if (
+
                     viewer is not None
+
                     and viewer.is_running()
                 ):
 
@@ -948,12 +1126,14 @@ def run(argv=None):
                     viewer.sync()
 
                 print(
+
                     f"Keyboard pushes started: "
+
                     f"{len(push.events)}"
                 )
 
         # --------------------------------------------------
-        # Evaluation summary
+        # 3.10. Evaluation summary
         # --------------------------------------------------
 
         print(
@@ -965,18 +1145,25 @@ def run(argv=None):
             completed_ticks = len(times)
 
             print(
+
                 f"Completed {completed_ticks}/{cycles} ticks | "
+
                 f"simulated {completed_ticks * dt:.2f} s"
             )
 
             print(
+
                 f"CoM XY velocity RMSE: "
+
                 f"{math.sqrt(vel_sq / completed_ticks):.6f} m/s"
             )
 
             print(
+
                 f"Min base z={min_z:.4f} m | "
+
                 f"max tilt={max_tilt:.2f} deg | "
+
                 f"peak sampled torque={peak_torque:.4f} Nm"
             )
 
@@ -985,24 +1172,32 @@ def run(argv=None):
             # ----------------------------------------------
 
             print(
+
                 f"SSP start events: "
+
                 f"{swing_start_count}"
             )
 
             print(
+
                 f"Swing height update events: "
+
                 f"{height_update_count}"
             )
 
             print(
+
                 f"Height update allowed ratio: "
+
                 f"{height_update_count / completed_ticks:.4f}"
             )
 
             if swing_start_count > 0:
 
                 print(
+
                     f"Height updates per SSP: "
+
                     f"{height_update_count / swing_start_count:.4f}"
                 )
 
@@ -1026,23 +1221,31 @@ def run(argv=None):
                 a = np.asarray(values)
 
                 print(
+
                     f"{name} min={a.min(0)}; "
+
                     f"max={a.max(0)} "
+
                     "(Kx, Ky, h in m)"
                 )
 
         # --------------------------------------------------
-        # Keep viewer open after simulation
+        # 3.11. Keep viewer open after simulation
         # --------------------------------------------------
 
         if (
+
             viewer is not None
+
             and viewer.is_running()
+
             and not args.exit_on_finish
         ):
 
             print(
+
                 "Close MuJoCo viewer "
+
                 "to see plots / exit."
             )
 
@@ -1053,23 +1256,34 @@ def run(argv=None):
                 time.sleep(0.05)
 
     # --------------------------------------------------
-    # Display evaluation plots
+    # 3.12. Display evaluation plots
     # --------------------------------------------------
 
     if (
+
         plotter is not None
+
         and plotter.n_samples
     ):
 
         plot_results(
+
             plotter=plotter,
+
             times=times,
+
             requested=requested,
+
             applied=applied,
+
             nominal=adaptive.mapper.nominal,
+
             lower=adaptive.mapper.lower,
+
             upper=adaptive.mapper.upper,
+
             swing_started=swing_started_history,
+
             height_update_allowed=height_update_history,
         )
 
