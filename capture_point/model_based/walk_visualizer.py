@@ -7,6 +7,10 @@ Implements:
     - External-force arrows.
     - Desired swing-foot trajectory.
 
+Desired swing positions are obtained directly from WalkOutput.
+Only the actual planning-to-world coordinate transformation
+is applied. No measured-foot anchoring is used.
+
 No physics calls and no modifications to model or data.
 This class owns user_scn decorations; caller holds viewer.lock()
 while drawing.
@@ -46,9 +50,7 @@ class WalkVisualizer:
     )
 
     SWING_TRAJECTORY_WIDTH = 0.002
-
     SWING_MARKER_RADIUS = 0.004
-
     SWING_MAX_POINTS = 40
 
     def __init__(
@@ -59,7 +61,6 @@ class WalkVisualizer:
     ):
 
         self.zmp_enabled = bool(zmp_enabled)
-
         self.swing_enabled = bool(swing_enabled)
 
         # ----------------------------------------------
@@ -73,23 +74,18 @@ class WalkVisualizer:
         # ----------------------------------------------
 
         self.history = deque(maxlen=512)
-
         self.segments = deque(maxlen=2048)
 
         self.polygon = np.empty((0, 2))
-
         self.zmp = np.full(2, np.nan)
 
         self.floor_z = 0.0
-
         self.time = -np.inf
 
         self.mode = None
-
         self.last_outline_time = -np.inf
 
         self.trail_point = None
-
         self.trail_time = -np.inf
 
         # ----------------------------------------------
@@ -116,9 +112,6 @@ class WalkVisualizer:
 
         if t < self.time:
 
-            # Reset owned visual buffers when
-            # simulation time moves backward.
-
             WalkVisualizer.__init__(
                 self,
                 zmp_enabled=self.zmp_enabled,
@@ -126,43 +119,28 @@ class WalkVisualizer:
             )
 
         self.time = t
-
         self.floor_z = float(floor_z)
 
-        mode = tuple(
-            bool(x)
-            for x in active
-        )
+        mode = tuple(bool(x) for x in active)
 
         changed = mode != self.mode
 
         self.mode = mode
 
         self.polygon = (
-            np.asarray(
-                polygon,
-                dtype=float,
-            )
+            np.asarray(polygon, dtype=float)
             .reshape(-1, 2)
             .copy()
         )
 
         if (
             len(self.polygon) < 3
-            or not np.isfinite(
-                self.polygon
-            ).all()
+            or not np.isfinite(self.polygon).all()
         ):
-
-            self.polygon = np.empty(
-                (0, 2)
-            )
+            self.polygon = np.empty((0, 2))
 
         self.zmp = (
-            np.asarray(
-                zmp,
-                dtype=float,
-            )
+            np.asarray(zmp, dtype=float)
             .reshape(2)
             .copy()
         )
@@ -188,12 +166,9 @@ class WalkVisualizer:
 
         # Invalid ZMP breaks the trajectory.
 
-        if not np.isfinite(
-            self.zmp
-        ).all():
+        if not np.isfinite(self.zmp).all():
 
             self.trail_point = None
-
             self.trail_time = -np.inf
 
             return
@@ -206,7 +181,6 @@ class WalkVisualizer:
         if self.trail_point is None:
 
             self.trail_point = point
-
             self.trail_time = t
 
         elif (
@@ -222,7 +196,6 @@ class WalkVisualizer:
             )
 
             self.trail_point = point
-
             self.trail_time = t
 
     # ==================================================
@@ -230,32 +203,18 @@ class WalkVisualizer:
     # ==================================================
 
     def reset_swing_trajectory(self):
-        """Clear both feet's trajectory histories."""
+        """Clear the desired trajectories of both feet."""
 
         # Foot order: left, right.
 
         self._swing_points = [
-
-            deque(
-                maxlen=self.SWING_MAX_POINTS
-            ),
-
-            deque(
-                maxlen=self.SWING_MAX_POINTS
-            ),
+            deque(maxlen=self.SWING_MAX_POINTS),
+            deque(maxlen=self.SWING_MAX_POINTS),
         ]
 
         self._swing_active = np.zeros(
             2,
             dtype=bool,
-        )
-
-        # Translation from planning frame {P}
-        # to world frame {W}, fixed during SSP.
-
-        self._swing_world_offset = np.zeros(
-            (2, 3),
-            dtype=np.float64,
         )
 
         self._swing_time = -np.inf
@@ -265,85 +224,78 @@ class WalkVisualizer:
         foot_id,
         point,
     ):
+        """Append one generated reference point in World."""
 
-        point = (
-            np.asarray(
-                point,
-                dtype=np.float64,
-            )
-            .reshape(3)
-        )
+        point = np.asarray(
+            point,
+            dtype=np.float64,
+        ).reshape(3)
 
-        if not np.isfinite(
-            point
-        ).all():
-
+        if not np.isfinite(point).all():
             return
 
-        history = self._swing_points[
-            foot_id
-        ]
+        history = self._swing_points[foot_id]
 
-        # Avoid drawing repeated zero-length
-        # segments during stationary samples.
+        # Avoid repeated zero-length segments.
 
         if (
             len(history) == 0
-            or np.linalg.norm(
-                point - history[-1]
-            ) > 1e-8
+            or np.linalg.norm(point - history[-1]) > 1e-8
         ):
-
-            history.append(
-                point.copy()
-            )
+            history.append(point.copy())
 
     def update_swing_trajectory(
         self,
         time_s,
         output,
-        feet_world,
+        *,
+        origin_world=None,
     ):
         """Record the generated desired swing-foot trajectory.
 
         Parameters
         ----------
         time_s:
-            Executed command time in seconds.
+            Executed command time, in seconds.
 
         output:
             WalkOutput returned by WalkController.
 
-        feet_world:
-            Measured foot-site positions in World frame,
-            shape (2, 3), ordered [left, right].
+        origin_world:
+            Origin of the stationary planning frame P
+            expressed in World frame W, shape (3,).
+
+            None:
+                Standalone MuJoCo and ONNX deployment.
+                Planning and World coordinates coincide.
+
+            env_origins[0]:
+                MJLab environment-local coordinates.
 
         Notes
         -----
-        WalkOutput.feet_des contains the desired
-        foot positions in planning frame {P}.
+        Planning and World axes are parallel.
 
-        At the beginning of SSP, compute a translation
-        using the actual and desired stance-foot positions.
+        The coordinate transformation is:
 
-        Hold this translation throughout the swing phase
-        to preserve the shape of the generated trajectory.
+            feet_des_world = feet_des_plan + origin_world
 
-        This method does not use the actual swing-foot
-        position as a trajectory sample.
+        The trajectory must not be translated using actual
+        stance-foot or swing-foot tracking errors.
+
+        Capture Point corrections and planner reanchoring
+        are already included in WalkOutput.feet_des.
         """
 
         if (
             not self.swing_enabled
             or output is None
         ):
-
             return
 
         t = float(time_s)
 
         if not np.isfinite(t):
-
             return
 
         # ----------------------------------------------
@@ -351,28 +303,21 @@ class WalkVisualizer:
         # ----------------------------------------------
 
         if t < self._swing_time - 1e-9:
-
             self.reset_swing_trajectory()
 
         # Ignore duplicate samples.
 
-        if abs(
-            t - self._swing_time
-        ) <= 1e-9:
-
+        if abs(t - self._swing_time) <= 1e-9:
             return
 
-        self._swing_time = t
-
         # ----------------------------------------------
-        # Read the executed trajectory reference
+        # Validate controller output
         # ----------------------------------------------
 
-        if not bool(
-            output.valid[0]
-        ):
+        if not bool(output.valid[0]):
 
             self.reset_swing_trajectory()
+            self._swing_time = t
 
             return
 
@@ -392,44 +337,66 @@ class WalkVisualizer:
             .astype(bool)
         )
 
-        feet_world = (
-            np.asarray(
-                feet_world,
+        # ----------------------------------------------
+        # Actual planning-frame origin in World
+        # ----------------------------------------------
+
+        if origin_world is None:
+
+            origin = np.zeros(
+                3,
                 dtype=np.float64,
             )
-            .reshape(2, 3)
-        )
+
+        else:
+
+            origin = np.asarray(
+                origin_world,
+                dtype=np.float64,
+            ).reshape(3)
 
         if (
             feet_plan.shape != (2, 3)
             or contact.shape != (2,)
-            or not np.isfinite(
-                feet_plan
-            ).all()
-            or not np.isfinite(
-                feet_world
-            ).all()
+            or not np.isfinite(feet_plan).all()
+            or not np.isfinite(origin).all()
         ):
 
             self.reset_swing_trajectory()
-
-            return
-
-        swing_mask = ~contact
-
-        # The current gait schedule supports
-        # DSP or SSP, but no flight phase.
-
-        if np.count_nonzero(
-            swing_mask
-        ) > 1:
-
-            self.reset_swing_trajectory()
+            self._swing_time = t
 
             return
 
         # ----------------------------------------------
-        # Update the trajectory of each foot
+        # Transform desired trajectory from P to W
+        # ----------------------------------------------
+
+        # Do NOT use measured foot positions.
+        #
+        # Standalone:
+        #     feet_des_world = feet_plan
+        #
+        # MJLab:
+        #     feet_des_world = feet_plan + env_origin
+
+        feet_des_world = (
+            feet_plan + origin[None, :]
+        )
+
+        swing_mask = ~contact
+
+        # Current gait schedule supports DSP and SSP,
+        # but not a flight phase.
+
+        if np.count_nonzero(swing_mask) > 1:
+
+            self.reset_swing_trajectory()
+            self._swing_time = t
+
+            return
+
+        # ----------------------------------------------
+        # Record the reference trajectory of each foot
         # ----------------------------------------------
 
         for foot_id in range(2):
@@ -444,84 +411,41 @@ class WalkVisualizer:
 
             if is_swinging:
 
-                # --------------------------------------
-                # Start of a new swing phase
-                # --------------------------------------
+                # Start of a new swing phase.
 
                 if not was_swinging:
-
-                    stance_id = 1 - foot_id
-
-                    # Clear only this foot's old path.
 
                     self._swing_points[
                         foot_id
                     ].clear()
 
-                    # Translate from {P} to {W} by
-                    # anchoring the planned stance foot
-                    # to the measured stance foot.
-
-                    self._swing_world_offset[
-                        foot_id
-                    ] = (
-
-                        feet_world[stance_id]
-
-                        - feet_plan[stance_id]
-                    )
-
-                # --------------------------------------
-                # Current desired swing-foot point
-                # --------------------------------------
-
-                point_world = (
-
-                    feet_plan[foot_id]
-
-                    + self._swing_world_offset[
-                        foot_id
-                    ]
-                )
+                # Append the exact generated reference
+                # position in World coordinates.
 
                 self._append_swing_point(
                     foot_id,
-                    point_world,
+                    feet_des_world[foot_id],
                 )
 
             elif was_swinging:
 
-                # --------------------------------------
-                # Swing -> DSP transition
-                # --------------------------------------
-
-                # Append the planned landing endpoint
-                # using the same translation as SSP.
-
-                # Only complete the path when both
-                # feet are in planned contact.
+                # SSP -> DSP transition.
+                #
+                # Append the generated landing endpoint
+                # to complete the previous swing path.
 
                 if contact.all():
 
-                    point_world = (
-
-                        feet_plan[foot_id]
-
-                        + self._swing_world_offset[
-                            foot_id
-                        ]
-                    )
-
                     self._append_swing_point(
                         foot_id,
-                        point_world,
+                        feet_des_world[foot_id],
                     )
 
-                # Keep the completed trajectory visible.
-                # It is cleared when this foot begins
-                # its next swing phase.
+                # Keep the completed trajectory visible
+                # until this foot starts swinging again.
 
         self._swing_active[:] = swing_mask
+        self._swing_time = t
 
     # ==================================================
     # 6. Common MuJoCo drawing primitives
@@ -537,39 +461,23 @@ class WalkVisualizer:
     ):
 
         if scene.ngeom >= scene.maxgeom:
-
             return False
 
-        a = np.asarray(
-            a,
-            dtype=float,
-        )
-
-        b = np.asarray(
-            b,
-            dtype=float,
-        )
+        a = np.asarray(a, dtype=float)
+        b = np.asarray(b, dtype=float)
 
         if not (
             np.isfinite(a).all()
             and np.isfinite(b).all()
         ):
-
             return False
 
-        if np.linalg.norm(
-            b - a
-        ) < 1e-8:
-
+        if np.linalg.norm(b - a) < 1e-8:
             return True
 
-        geom = scene.geoms[
-            scene.ngeom
-        ]
+        geom = scene.geoms[scene.ngeom]
 
-        kind = (
-            mujoco.mjtGeom.mjGEOM_CAPSULE
-        )
+        kind = mujoco.mjtGeom.mjGEOM_CAPSULE
 
         mujoco.mjv_initGeom(
             geom,
@@ -577,10 +485,7 @@ class WalkVisualizer:
             np.zeros(3),
             np.zeros(3),
             np.eye(3).ravel(),
-            np.asarray(
-                color,
-                dtype=np.float32,
-            ),
+            np.asarray(color, dtype=np.float32),
         )
 
         mujoco.mjv_connector(
@@ -591,9 +496,7 @@ class WalkVisualizer:
             b,
         )
 
-        geom.category = (
-            mujoco.mjtCatBit.mjCAT_DECOR
-        )
+        geom.category = mujoco.mjtCatBit.mjCAT_DECOR
 
         scene.ngeom += 1
 
@@ -610,23 +513,16 @@ class WalkVisualizer:
     ):
 
         if len(polygon) < 3:
-
             return
 
-        if (
-            scene.maxgeom - scene.ngeom
-            < len(polygon)
-        ):
+        # Do not draw a partial hull.
 
+        if scene.maxgeom - scene.ngeom < len(polygon):
             return
 
         for a, b in zip(
             polygon,
-            np.roll(
-                polygon,
-                -1,
-                axis=0,
-            ),
+            np.roll(polygon, -1, axis=0),
         ):
 
             cls._segment(
@@ -648,12 +544,9 @@ class WalkVisualizer:
             scene.ngeom >= scene.maxgeom
             or not np.isfinite(xy).all()
         ):
-
             return
 
-        geom = scene.geoms[
-            scene.ngeom
-        ]
+        geom = scene.geoms[scene.ngeom]
 
         mujoco.mjv_initGeom(
             geom,
@@ -667,9 +560,7 @@ class WalkVisualizer:
             ),
         )
 
-        geom.category = (
-            mujoco.mjtCatBit.mjCAT_DECOR
-        )
+        geom.category = mujoco.mjtCatBit.mjCAT_DECOR
 
         scene.ngeom += 1
 
@@ -690,23 +581,16 @@ class WalkVisualizer:
         self._external_force = None
 
         if point is None or force is None:
-
             return
 
         p = (
-            np.asarray(
-                point,
-                dtype=float,
-            )
+            np.asarray(point, dtype=float)
             .reshape(3)
             .copy()
         )
 
         f = (
-            np.asarray(
-                force,
-                dtype=float,
-            )
+            np.asarray(force, dtype=float)
             .reshape(3)
             .copy()
         )
@@ -715,30 +599,22 @@ class WalkVisualizer:
             np.isfinite(p).all()
             and np.isfinite(f).all()
         ):
-
             return
 
         if (
             not np.isfinite(nominal_force)
             or nominal_force <= 0
         ):
-
             raise ValueError(
-                "nominal_force must be "
-                "finite and positive"
+                "nominal_force must be finite and positive"
             )
 
         if np.linalg.norm(f) < 1e-8:
-
             return
 
         self._external_force = (
-
             p,
-
-            p + self.PUSH_ARROW_LENGTH
-            * f / nominal_force,
-
+            p + self.PUSH_ARROW_LENGTH * f / nominal_force,
             key,
         )
 
@@ -746,37 +622,26 @@ class WalkVisualizer:
         self,
         scene,
     ):
-        """Append the arrow before histories."""
+        """Append the external-force arrow."""
 
         if (
             self._external_force is None
             or scene.ngeom >= scene.maxgeom
         ):
-
             return
 
-        start, end, key = (
-            self._external_force
-        )
+        start, end, key = self._external_force
 
         rgba = np.array(
-
             [1.0, 0.15, 0.12, 1.0]
-
             if key == "W"
-
             else [0.12, 0.45, 1.0, 1.0],
-
             dtype=np.float32,
         )
 
-        arrow = scene.geoms[
-            scene.ngeom
-        ]
+        arrow = scene.geoms[scene.ngeom]
 
-        kind = (
-            mujoco.mjtGeom.mjGEOM_ARROW
-        )
+        kind = mujoco.mjtGeom.mjGEOM_ARROW
 
         mujoco.mjv_initGeom(
             arrow,
@@ -795,9 +660,7 @@ class WalkVisualizer:
             end,
         )
 
-        arrow.category = (
-            mujoco.mjtCatBit.mjCAT_DECOR
-        )
+        arrow.category = mujoco.mjtCatBit.mjCAT_DECOR
 
         scene.ngeom += 1
 
@@ -812,7 +675,6 @@ class WalkVisualizer:
     ):
 
         if scene.ngeom >= scene.maxgeom:
-
             return
 
         point = np.asarray(
@@ -820,23 +682,15 @@ class WalkVisualizer:
             dtype=np.float64,
         )
 
-        if not np.isfinite(
-            point
-        ).all():
-
+        if not np.isfinite(point).all():
             return
 
-        geom = scene.geoms[
-            scene.ngeom
-        ]
+        geom = scene.geoms[scene.ngeom]
 
         mujoco.mjv_initGeom(
             geom,
             mujoco.mjtGeom.mjGEOM_SPHERE,
-            np.full(
-                3,
-                self.SWING_MARKER_RADIUS,
-            ),
+            np.full(3, self.SWING_MARKER_RADIUS),
             point,
             np.eye(3).ravel(),
             np.asarray(
@@ -845,9 +699,7 @@ class WalkVisualizer:
             ),
         )
 
-        geom.category = (
-            mujoco.mjtCatBit.mjCAT_DECOR
-        )
+        geom.category = mujoco.mjtCatBit.mjCAT_DECOR
 
         scene.ngeom += 1
 
@@ -855,20 +707,16 @@ class WalkVisualizer:
         self,
         scene,
     ):
-        """Draw the desired swing-foot trajectory in purple."""
+        """Draw generated swing-foot reference in purple."""
 
         if not self.swing_enabled:
-
             return
 
-        # Draw the current desired swing-foot
-        # position before trajectory histories.
+        # Draw the current desired position first.
 
         for foot_id in range(2):
 
-            history = self._swing_points[
-                foot_id
-            ]
+            history = self._swing_points[foot_id]
 
             if (
                 self._swing_active[foot_id]
@@ -880,8 +728,7 @@ class WalkVisualizer:
                     history[-1],
                 )
 
-        # Give the currently swinging foot
-        # priority over completed trajectories.
+        # Active swing has priority over completed paths.
 
         foot_order = sorted(
             range(2),
@@ -895,7 +742,6 @@ class WalkVisualizer:
             )
 
             if len(points) < 2:
-
                 continue
 
             # Draw newest segments first.
@@ -906,11 +752,7 @@ class WalkVisualizer:
                 -1,
             ):
 
-                if (
-                    scene.ngeom
-                    >= scene.maxgeom
-                ):
-
+                if scene.ngeom >= scene.maxgeom:
                     return
 
                 self._segment(
@@ -947,9 +789,7 @@ class WalkVisualizer:
 
         if (
             self.trail_point is not None
-            and np.isfinite(
-                self.zmp
-            ).all()
+            and np.isfinite(self.zmp).all()
         ):
 
             self._segment(
@@ -963,15 +803,11 @@ class WalkVisualizer:
                 0.002,
             )
 
-        for a, b in reversed(
-            self.segments
-        ):
+        # Newest geometry first.
 
-            if (
-                scene.ngeom
-                >= scene.maxgeom
-            ):
+        for a, b in reversed(self.segments):
 
+            if scene.ngeom >= scene.maxgeom:
                 break
 
             self._segment(
@@ -982,19 +818,12 @@ class WalkVisualizer:
                 0.002,
             )
 
-        for t, z, polygon in reversed(
-            self.history
-        ):
+        for t, z, polygon in reversed(self.history):
 
-            if (
-                scene.ngeom
-                >= scene.maxgeom
-            ):
-
+            if scene.ngeom >= scene.maxgeom:
                 break
 
             if t == self.time:
-
                 continue
 
             self._outline(
@@ -1021,28 +850,21 @@ class WalkVisualizer:
         scene = viewer.user_scn
 
         if scene is None:
-
             return
 
         scene.ngeom = 0
 
         # External-force arrow has highest priority.
 
-        self._draw_external_force(
-            scene
-        )
+        self._draw_external_force(scene)
 
         # Draw swing trajectories before potentially
         # long ZMP and support-polygon histories.
 
         if self.swing_enabled:
 
-            self._draw_swing_trajectory(
-                scene
-            )
+            self._draw_swing_trajectory(scene)
 
         if self.zmp_enabled:
 
-            self._draw_zmp(
-                scene
-            )
+            self._draw_zmp(scene)
