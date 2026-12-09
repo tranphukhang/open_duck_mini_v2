@@ -1,3 +1,4 @@
+
 import math
 
 from bam.mjlab import bam_init
@@ -17,6 +18,7 @@ from mjlab.managers.event_manager import EventTermCfg
 from mjlab.scene import SceneCfg
 from mjlab.sensor import ContactSensorCfg, ContactMatch
 from mjlab.sim import MujocoCfg, SimulationCfg
+
 from .terrain_cfg import (
     GROUND_FRICTION,
     get_terrain_cfg,
@@ -52,7 +54,6 @@ from .observations import (
     actual_foot_positions,
     gait_phase,
     previous_requested_action,
-    applied_swing_height,
     actual_foot_contacts,
     reference_foot_contacts,
 )
@@ -82,7 +83,6 @@ EPISODE_LENGTH_S = 15.0
 ENV_SPACING = 2.0
 
 
-
 # ==========================================================
 # 2. VELOCITY COMMANDS
 # ==========================================================
@@ -105,7 +105,6 @@ OBS_DIM = (
     + 6               # Actual foot positions
     + 2               # Gait phase
     + ACTION_DIM      # Previous requested action
-    + 1               # Applied swing height
 )
 
 CRITIC_OBS_DIM = (
@@ -338,11 +337,6 @@ def get_observation_terms():
         "previous_requested_action": ObservationTermCfg(
             func=previous_requested_action,
         ),
-
-        # 9. Applied swing height: 1D.
-        "applied_swing_height": ObservationTermCfg(
-            func=applied_swing_height,
-        ),
     }
 
 
@@ -369,14 +363,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 24D.
+        # Actor: 23D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 28D.
+        # Critic: 27D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
