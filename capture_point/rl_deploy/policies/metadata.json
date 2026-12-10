@@ -1,17 +1,17 @@
 {
   "schema_version": 2,
   "checkpoint": {
-    "name": "model_1199.pt",
-    "run": "2026-12-09_21-12-54_384618_adaptive_cp_swing_ppo_first_half_ssp",
-    "sha256": "8bd337e044d3b6fd2347c93f5f1f95b2ecb1e5cdc8256cce3a8329eafc8b9796"
+    "name": "model_299.pt",
+    "run": "2026-12-10_07-28-52_451438_adaptive_cp_swing_ppo_first_half_ssp",
+    "sha256": "f16536b7567a3549e1a62cac37ca4da0aac52a61ff3f0ab0c1ad3b7480254d64"
   },
   "export_source": {
-    "commit": "2ae9d3b9f3e3838bfaacc19925b1aad9f0b4bc61",
-    "working_tree_dirty": true
+    "commit": "3aa51b1b3e3e068e035c3d7b35f5fd3419f3553f",
+    "working_tree_dirty": false
   },
   "model": {
     "filename": "actor.onnx",
-    "sha256": "957f778b002dd02974cdd3b6c25ddc96d99ccf878768ab2a27b956ff9d7006d4",
+    "sha256": "c9a7f4394510795011f759941f36bee851c2a54d482908d0fb4743bfbbba053e",
     "opset": 13,
     "ir_version": 7,
     "precision": "float32",
@@ -177,10 +177,10 @@
     "vx_m_s": 0.1,
     "seed": 42,
     "absolute_tolerance": 1e-05,
-    "raw_actor_max_abs": 2.86102294921875e-06,
-    "bounded_actor_max_abs": 5.513429641723633e-07,
-    "onnx_max_abs": 1.341104507446289e-06,
-    "cp_gain_max_abs": 2.980232238769531e-07,
+    "raw_actor_max_abs": 5.960464477539062e-07,
+    "bounded_actor_max_abs": 3.5762786865234375e-07,
+    "onnx_max_abs": 4.76837158203125e-07,
+    "cp_gain_max_abs": 5.960464477539063e-08,
     "swing_height_max_abs_m": 3.725290298461914e-09
   },
   "versions": {
