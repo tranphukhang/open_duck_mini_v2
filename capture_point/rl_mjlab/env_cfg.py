@@ -66,6 +66,7 @@ from .rewards import (
 )
 
 from .terminations import invalid_model_based
+from .reward_curriculum import reward_weights
 
 
 # ==========================================================
@@ -132,7 +133,7 @@ TRACKING_VEL_STD = 0.1
 MAX_BODY_TILT_DEG = 60.0
 
 
-# Fixed reward weights.
+# Initial reward weights; training updates the two regularizers per PPO rollout.
 REWARD_WEIGHTS = {
 
     # Positive rewards.
@@ -140,7 +141,7 @@ REWARD_WEIGHTS = {
     "gait_contact_matching": 0.25,
 
     # Penalties.
-    "action_rate_l2": -0.005,
+    **reward_weights(0),
     "termination_penalty": -10.0,
     "cp_step_limit": -0.1,
 }
@@ -427,13 +428,20 @@ def get_reward_cfg():
             weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
 
-        # 4. Failure termination.
+        # 4. Actual motor torque effort (sum of squared actuator forces).
+        "joint_torques_l2": RewardTermCfg(
+            func=mdp.joint_torques_l2,
+            weight=REWARD_WEIGHTS["joint_torques_l2"],
+            params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
+        ),
+
+        # 5. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],
         ),
 
-        # 5. CP correction exceeding step limits.
+        # 6. CP correction exceeding step limits.
         "cp_step_limit": RewardTermCfg(
             func=cp_step_limit,
             weight=REWARD_WEIGHTS["cp_step_limit"],

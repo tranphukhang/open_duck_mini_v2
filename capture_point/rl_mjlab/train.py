@@ -6,20 +6,22 @@ from datetime import datetime
 from pathlib import Path
 
 import torch
-from mjlab.rl import MjlabOnPolicyRunner
+from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from torch.utils.tensorboard import SummaryWriter
 
-from .diagnostics import DiagnosticVecEnv
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
 from .terrain_cfg import TERRAIN_MODES
 from .terrain_curriculum import (
-    TerrainCurriculumClock, FLAT_WARMUP_ITERATIONS,
+    TerrainCurriculumClock, rough_probability, FLAT_WARMUP_ITERATIONS,
     MIXED_FULL_ITERATION, MAX_ROUGH_PROBABILITY,
 )
 
+from .reward_curriculum import apply_reward_weights
+
 from .env_cfg import (
+    JOINT_NAMES,
     get_env_cfg,
     CONTROL_DT,
     VX_RANGE,
@@ -45,55 +47,126 @@ DEVICE = "cuda:0"
 DEFAULT_NUM_ENVS = 512
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
 
+# Training terrain is configured here, not through CLI flags.
+TRAIN_TERRAIN_MODE = "mixed"
+TRAIN_TERRAIN_CURRICULUM = True
 
-class TerrainCurriculumVecEnv(DiagnosticVecEnv):
-    """Keep curriculum state outside the read-only adaptive diagnostics."""
+
+class TrainingVecEnv(RslRlVecEnvWrapper):
+    """One clock for all curricula; compact rollout-level training metrics.
+
+    RewardManager's MJLab 1.6.1 _step_reward retains the executed, weighted
+    reward rates even after partial auto-reset. Read those rates to recover
+    the original penalties without evaluating physics or the Actor again.
+    """
 
     def __init__(self, env, clip_actions=None):
-        self.terrain_clock = None
-        self.terrain_writer = None
+        self.clock = None
+        self.writer = None
+        self.weights = None
+        self.sums = None
         super().__init__(env, clip_actions=clip_actions)
 
-    def enable_terrain_curriculum(self, writer, steps_per_iteration,
-                                  start_iteration, resume=False):
-        if self.terrain_clock is not None:
-            raise RuntimeError("Terrain curriculum is already enabled")
-        self.terrain_clock = TerrainCurriculumClock(
-            int(start_iteration), int(steps_per_iteration),
-        )
-        self.terrain_writer = writer
-        self.unwrapped.terrain_rough_probability = self.terrain_clock.probability
-        # The parent wrapper already reset all rows at probability zero.
-        # On resume, start fresh episodes at the restored probability before
-        # runner.learn obtains its first observations. Never teleport live rows.
+    def _apply_schedule(self):
+        self.weights = apply_reward_weights(
+            self.unwrapped.reward_manager, self.clock.iteration)
+        if TRAIN_TERRAIN_CURRICULUM:
+            self.unwrapped.terrain_rough_probability = self.clock.probability
+
+    def enable_curricula(self, writer, steps_per_iteration, start_iteration,
+                         resume=False):
+        if self.clock is not None:
+            raise RuntimeError("Training curricula already enabled")
+        self.clock = TerrainCurriculumClock(
+            int(start_iteration), int(steps_per_iteration))
+        self.writer = writer
+        manager = self.unwrapped.reward_manager
+        self.action_idx = manager.active_terms.index("action_rate_l2")
+        self.torque_idx = manager.active_terms.index("joint_torques_l2")
+        if not hasattr(manager, "_step_reward"):
+            raise RuntimeError("Expected MJLab 1.6.1 RewardManager._step_reward")
+        self.step_limit = torch.as_tensor(
+            self.unwrapped.model_based_manager.config.step_limit,
+            device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(12, device=self.device, dtype=torch.float32)
+        self._apply_schedule()
+        # Restore schedule before initial resumed episodes and observations.
         if resume:
             self.reset()
-        print(f"Terrain curriculum: iteration {start_iteration}, "
-              f"rough probability={self.terrain_clock.probability:.4f}")
+        print(f"Curricula: iteration {self.clock.iteration}, weights={self.weights}")
 
     @torch.no_grad()
     def step(self, actions):
-        clock = self.terrain_clock
-        if clock is None:
+        if self.clock is None:
             return super().step(actions)
-
-        probability = clock.probability
-        self.unwrapped.terrain_rough_probability = probability
+        env = self.unwrapped
+        mixed = TRAIN_TERRAIN_MODE == "mixed"
+        # Snapshot terrain BEFORE auto-reset so the executed tick is classified
+        # by its original terrain, not by the next episode's terrain.
+        if mixed:
+            rough = env.scene.terrain.terrain_types == 1
+        else:
+            rough = torch.full((env.num_envs,), TRAIN_TERRAIN_MODE == "rough",
+                               device=self.device, dtype=torch.bool)
         result = super().step(actions)
-        completed = clock.advance()
+        output = env.model_based_manager.output
+        if output is None:
+            raise RuntimeError("Missing executed Model-Based output")
+        rates = env.reward_manager._step_reward
+        action_l2 = rates[:, self.action_idx] / self.weights["action_rate_l2"]
+        torque_l2 = rates[:, self.torque_idx] / self.weights["joint_torques_l2"]
+        eligible = output.swing_height_update_allowed.bool() & output.valid.bool()
+        h = output.swing_height * 1000.0
+        flat_h = eligible & ~rough
+        rough_h = eligible & rough
+        cp = output.cp_adjust_allowed.bool() & output.valid.bool()
+        saturated = (output.cp_limited.abs() >= self.step_limit - 1e-6).any(dim=1)
+        # All statistics use the executed tick, including done rows. For height
+        # and CP statistics omit invalid controller outputs and inactive ticks.
+        self.sums += torch.stack((
+            output.cp_gain[:, 0].sum(), output.cp_gain[:, 1].sum(),
+            torch.where(flat_h, h, 0.0).sum(), flat_h.float().sum(),
+            torch.where(rough_h, h, 0.0).sum(), rough_h.float().sum(),
+            (cp & saturated).float().sum(), cp.float().sum(),
+            action_l2.sum(), torque_l2.sum(),
+            torch.where(eligible, h, 0.0).sum(), eligible.float().sum(),
+        ))
+        completed = self.clock.advance()
         if completed is not None:
-            terrain = self.unwrapped.scene.terrain
-            ratio = (terrain.terrain_types == 1).float().mean().item()
-            self.terrain_writer.add_scalar(
-                "Curriculum/rough_probability", probability, completed,
-            )
-            self.terrain_writer.add_scalar(
-                "Curriculum/rough_env_ratio", ratio, completed,
-            )
-            self.terrain_writer.flush()
-            # Any later reset at the rollout boundary uses the new schedule.
-            self.unwrapped.terrain_rough_probability = clock.probability
+            self._log_rollout(completed)
+            self.sums.zero_()
+            self._apply_schedule()
         return result
+
+    def _log_rollout(self, iteration):
+        a = self.sums.cpu().tolist()
+        n = self.num_envs * self.clock.steps_per_iteration
+        # Keep the normal PPO / Episode_Reward logs provided by the runner.
+        logs = {
+            "Adaptive/mean_gain_x": a[0] / n,
+            "Adaptive/mean_gain_y": a[1] / n,
+            "Action/rate_l2": a[8] / n,
+            "Actuator/torque_rms_nm": max(0.0, a[9] / (n * len(JOINT_NAMES))) ** 0.5,
+            "Curriculum/action_rate_weight": self.weights["action_rate_l2"],
+            "Curriculum/joint_torque_weight": self.weights["joint_torques_l2"],
+        }
+        for name, numerator, denominator in (
+            ("Adaptive/swing_height_mm", a[10], a[11]),
+            ("Adaptive/swing_height_flat_mm", a[2], a[3]),
+            ("Adaptive/swing_height_rough_mm", a[4], a[5]),
+            ("CapturePoint/saturation_ratio", a[6], a[7]),
+        ):
+            if denominator > 0:
+                logs[name] = numerator / denominator
+        if TRAIN_TERRAIN_MODE == "mixed":
+            # The clock has advanced; use the iteration just completed.
+            logs["Curriculum/rough_probability"] = (
+                rough_probability(iteration) if TRAIN_TERRAIN_CURRICULUM else 0.5)
+            logs["Curriculum/rough_env_ratio"] = (
+                self.unwrapped.scene.terrain.terrain_types == 1).float().mean().item()
+        for name, value in logs.items():
+            self.writer.add_scalar(name, value, iteration)
+        self.writer.flush()
 
 
 def parse_args():
@@ -131,21 +204,12 @@ def parse_args():
         default=Path(DEFAULT_LOG_ROOT),
     )
 
-    parser.add_argument(
-        "--terrain",
-        choices=TERRAIN_MODES,
-        default="flat",
-    )
-
-    parser.add_argument(
-        "--terrain-curriculum", action="store_true",
-        help="Increase rough reset probability in mixed terrain training.",
-    )
-
     args = parser.parse_args()
 
-    if args.terrain_curriculum and args.terrain != "mixed":
-        parser.error("--terrain-curriculum requires --terrain mixed")
+    if TRAIN_TERRAIN_MODE not in TERRAIN_MODES:
+        parser.error("Invalid TRAIN_TERRAIN_MODE in train.py")
+    if TRAIN_TERRAIN_CURRICULUM and TRAIN_TERRAIN_MODE != "mixed":
+        parser.error("TRAIN_TERRAIN_CURRICULUM requires mixed terrain")
 
     if args.num_envs < 1 or args.max_iterations < 1:
         parser.error(
@@ -184,8 +248,8 @@ def main():
 
     cfg = get_env_cfg(
         num_envs=args.num_envs,
-        terrain_mode=args.terrain,
-        terrain_curriculum=args.terrain_curriculum,
+        terrain_mode=TRAIN_TERRAIN_MODE,
+        terrain_curriculum=TRAIN_TERRAIN_CURRICULUM,
     )
 
     cfg.seed = args.seed
@@ -242,8 +306,8 @@ def main():
         f"vx range: {VX_RANGE}"
     )
 
-    print(f"Terrain: {args.terrain}")
-    if args.terrain_curriculum:
+    print(f"Terrain: {TRAIN_TERRAIN_MODE}")
+    if TRAIN_TERRAIN_CURRICULUM:
         print(f"Terrain curriculum: flat warmup={FLAT_WARMUP_ITERATIONS}, "
               f"full mixed={MIXED_FULL_ITERATION}, "
               f"max rough probability={MAX_ROUGH_PROBABILITY:g}")
@@ -331,9 +395,7 @@ def main():
 
         validate_policy_env(env)
 
-        wrapper_cls = (TerrainCurriculumVecEnv if args.terrain_curriculum
-                       else DiagnosticVecEnv)
-        wrapped = wrapper_cls(
+        wrapped = TrainingVecEnv(
             env,
             clip_actions=agent.clip_actions,
         )
@@ -421,29 +483,14 @@ def main():
             filename_suffix=".adaptive",
         )
 
-        wrapped.enable_training(
-            actor=runner.alg.get_policy(),
+        wrapped.enable_curricula(
             writer=diagnostic_writer,
             steps_per_iteration=agent.num_steps_per_env,
             start_iteration=runner.current_learning_iteration,
+            resume=args.resume is not None,
         )
 
-        print(
-            "Adaptive diagnostics: "
-            "Actor / Action / Adaptive / CapturePoint"
-        )
-
-        # --------------------------------------------------
-        # PPO training
-        # --------------------------------------------------
-
-        if args.terrain_curriculum:
-            wrapped.enable_terrain_curriculum(
-                writer=diagnostic_writer,
-                steps_per_iteration=agent.num_steps_per_env,
-                start_iteration=runner.current_learning_iteration,
-                resume=args.resume is not None,
-            )
+        print("Compact training diagnostics enabled.")
 
         runner.learn(
             num_learning_iterations=remaining,
@@ -487,9 +534,6 @@ def main():
                 )
 
     finally:
-
-        if wrapped is not None:
-            wrapped.finish_diagnostics()
 
         if diagnostic_writer is not None:
             diagnostic_writer.close()

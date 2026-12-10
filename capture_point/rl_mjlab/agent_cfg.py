@@ -26,7 +26,7 @@ DESIRED_KL = 0.01
 # 3. Training.
 SEED = 42
 NUM_STEPS_PER_ENV = 96
-MAX_ITERATIONS = 200
+MAX_ITERATIONS = 600
 SAVE_INTERVAL = 50
 EXPERIMENT_NAME = "open_duck_mini"
 RUN_NAME = "adaptive_cp_swing_ppo_first_half_ssp"
