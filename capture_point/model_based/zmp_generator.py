@@ -11,30 +11,27 @@ class ZMPGenerator:
         return 3.0 * s**2 - 2.0 * s**3
 
     def zmp_walk(
-        self,
-        footsteps,
-        j_base,
-        j_future,
-        local_future,
-        ds_duration,
+        self, footsteps, j_base, j_future, local_future,
+        ds_duration, *, ds_condition=None,
     ):
         b = torch.arange(
-            footsteps.shape[0],
-            device=footsteps.device,
+            footsteps.shape[0], device=footsteps.device
         )[:, None]
 
+        # Preserve the existing indexing convention.
         i = (j_future - j_base[:, None]).clamp(
             0, footsteps.shape[1] - 3
         )
 
-        # ZMP reference at the corresponding foot sites.
-        zmp_stance = footsteps[b, i + 1, :2]
         zmp_old = footsteps[b, i, :2]
 
-        # Smooth ZMP transition during DSP.
-        s = self.smoothstep(local_future / ds_duration)
+        zmp_stance = footsteps[b, i + 1, :2]
 
-        # Preserve the original first-DSP behavior.
+        s = self.smoothstep(
+            local_future / ds_duration
+        )
+
+        # Preserve the original initial DSP behavior.
         s = torch.where(
             j_future > 0,
             s,
@@ -46,15 +43,25 @@ class ZMPGenerator:
             + s[..., None] * zmp_stance
         )
 
-        # DSP: interpolate between feet.
-        # SSP: keep ZMP at the stance foot.
+        if ds_condition is None:
+
+            ds_condition = (
+                local_future < ds_duration
+            )
+
         return torch.where(
-            (local_future < ds_duration)[..., None],
+            ds_condition[..., None],
             zmp_ds,
             zmp_stance,
         )
 
-    def generate(self, footsteps, j_base, scheduler):
+    def generate(
+        self,
+        footsteps,
+        j_base,
+        scheduler,
+    ):
+
         t = scheduler.t
 
         k = torch.arange(
@@ -64,17 +71,29 @@ class ZMPGenerator:
             dtype=t.dtype,
         )
 
-        t_future = t[:, None] + scheduler.dt * k[None, :]
-
-        j_future = scheduler.step_index(t_future)
-
-        local_future = scheduler.local_time_phase(
-            t_future, j_future
+        t_future = (
+            t[:, None]
+            + scheduler.dt * k[None, :]
         )
 
+        j_future = scheduler.step_index(
+            t_future
+        )
+
+        local_future = scheduler.local_time_phase(
+            t_future,
+            j_future,
+        )
+
+        # ContactScheduler is the source of DSP timing.
         ds_duration = (
-            scheduler.double_support
-            * scheduler.period_phase
+            scheduler.ds_ticks
+            * scheduler.dt
+        )
+
+        ds_condition, _ = scheduler.phase_state(
+            j_future,
+            local_future,
         )
 
         return self.zmp_walk(
@@ -83,4 +102,5 @@ class ZMPGenerator:
             j_future,
             local_future,
             ds_duration,
+            ds_condition=ds_condition,
         )
