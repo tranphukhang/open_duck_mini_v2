@@ -1,9 +1,10 @@
 {
-    "python.defaultInterpreterPath": "/home/khang/miniconda3/envs/duck_walker/bin/python",
-    "python.condaPath": "/home/khang/miniconda3/bin/conda",
+    "python.defaultInterpreterPath": "C:/Users/pc/miniconda3/envs/duck_walker/python.exe",
+    "python.condaPath": "C:/Users/pc/miniconda3/Scripts/conda.exe",
 
     "python.analysis.extraPaths": [
-        "/home/khang/bam",
+        "${workspaceFolder}",
+        "E:/TPK/conda_env/bam",
         "./mpc_srbd/State",
         "./mpc_srbd/SRBD",
         "./mpc_srbd/QP",
@@ -12,6 +13,9 @@
         "./mpc_srbd/Simulation",
         "./mpc_srbd/Command"
     ],
+
+    "python.analysis.autoSearchPaths": true,
+    "python.analysis.useLibraryCodeForTypes": true,
 
     "python-envs.defaultEnvManager": "ms-python.python:conda",
     "python-envs.defaultPackageManager": "ms-python.python:conda"
