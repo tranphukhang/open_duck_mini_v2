@@ -14,6 +14,10 @@ from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
 from .terrain_cfg import TERRAIN_MODES
+from .terrain_curriculum import (
+    TerrainCurriculumClock, FLAT_WARMUP_ITERATIONS,
+    MIXED_FULL_ITERATION, MAX_ROUGH_PROBABILITY,
+)
 
 from .env_cfg import (
     get_env_cfg,
@@ -40,6 +44,56 @@ from .agent_cfg import (
 DEVICE = "cuda:0"
 DEFAULT_NUM_ENVS = 512
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
+
+
+class TerrainCurriculumVecEnv(DiagnosticVecEnv):
+    """Keep curriculum state outside the read-only adaptive diagnostics."""
+
+    def __init__(self, env, clip_actions=None):
+        self.terrain_clock = None
+        self.terrain_writer = None
+        super().__init__(env, clip_actions=clip_actions)
+
+    def enable_terrain_curriculum(self, writer, steps_per_iteration,
+                                  start_iteration, resume=False):
+        if self.terrain_clock is not None:
+            raise RuntimeError("Terrain curriculum is already enabled")
+        self.terrain_clock = TerrainCurriculumClock(
+            int(start_iteration), int(steps_per_iteration),
+        )
+        self.terrain_writer = writer
+        self.unwrapped.terrain_rough_probability = self.terrain_clock.probability
+        # The parent wrapper already reset all rows at probability zero.
+        # On resume, start fresh episodes at the restored probability before
+        # runner.learn obtains its first observations. Never teleport live rows.
+        if resume:
+            self.reset()
+        print(f"Terrain curriculum: iteration {start_iteration}, "
+              f"rough probability={self.terrain_clock.probability:.4f}")
+
+    @torch.no_grad()
+    def step(self, actions):
+        clock = self.terrain_clock
+        if clock is None:
+            return super().step(actions)
+
+        probability = clock.probability
+        self.unwrapped.terrain_rough_probability = probability
+        result = super().step(actions)
+        completed = clock.advance()
+        if completed is not None:
+            terrain = self.unwrapped.scene.terrain
+            ratio = (terrain.terrain_types == 1).float().mean().item()
+            self.terrain_writer.add_scalar(
+                "Curriculum/rough_probability", probability, completed,
+            )
+            self.terrain_writer.add_scalar(
+                "Curriculum/rough_env_ratio", ratio, completed,
+            )
+            self.terrain_writer.flush()
+            # Any later reset at the rollout boundary uses the new schedule.
+            self.unwrapped.terrain_rough_probability = clock.probability
+        return result
 
 
 def parse_args():
@@ -83,7 +137,15 @@ def parse_args():
         default="flat",
     )
 
+    parser.add_argument(
+        "--terrain-curriculum", action="store_true",
+        help="Increase rough reset probability in mixed terrain training.",
+    )
+
     args = parser.parse_args()
+
+    if args.terrain_curriculum and args.terrain != "mixed":
+        parser.error("--terrain-curriculum requires --terrain mixed")
 
     if args.num_envs < 1 or args.max_iterations < 1:
         parser.error(
@@ -123,6 +185,7 @@ def main():
     cfg = get_env_cfg(
         num_envs=args.num_envs,
         terrain_mode=args.terrain,
+        terrain_curriculum=args.terrain_curriculum,
     )
 
     cfg.seed = args.seed
@@ -180,6 +243,10 @@ def main():
     )
 
     print(f"Terrain: {args.terrain}")
+    if args.terrain_curriculum:
+        print(f"Terrain curriculum: flat warmup={FLAT_WARMUP_ITERATIONS}, "
+              f"full mixed={MIXED_FULL_ITERATION}, "
+              f"max rough probability={MAX_ROUGH_PROBABILITY:g}")
     print(f"Actor observations: {OBS_DIM}")
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 
@@ -264,7 +331,9 @@ def main():
 
         validate_policy_env(env)
 
-        wrapped = DiagnosticVecEnv(
+        wrapper_cls = (TerrainCurriculumVecEnv if args.terrain_curriculum
+                       else DiagnosticVecEnv)
+        wrapped = wrapper_cls(
             env,
             clip_actions=agent.clip_actions,
         )
@@ -367,6 +436,14 @@ def main():
         # --------------------------------------------------
         # PPO training
         # --------------------------------------------------
+
+        if args.terrain_curriculum:
+            wrapped.enable_terrain_curriculum(
+                writer=diagnostic_writer,
+                steps_per_iteration=agent.num_steps_per_env,
+                start_iteration=runner.current_learning_iteration,
+                resume=args.resume is not None,
+            )
 
         runner.learn(
             num_learning_iterations=remaining,

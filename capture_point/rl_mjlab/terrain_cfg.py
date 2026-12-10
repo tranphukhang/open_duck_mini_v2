@@ -13,6 +13,7 @@ from mjlab.terrains import (
 from mjlab.utils.spec_config import GeomCfg
 
 from .bam_actuator import reset_robot_to_home
+from .terrain_curriculum import assign_mixed_terrain
 from ..terrain_params import (
     GROUND_FRICTION, TERRAIN_SEED, TERRAIN_SIZE, TERRAIN_BORDER_WIDTH,
     TERRAIN_EDGE_MARGIN, GRID_WIDTH, GRID_HEIGHT_RANGE, GRID_PLATFORM_WIDTH,
@@ -77,9 +78,17 @@ def reset_robot_on_terrain(
     env: ModelBasedEnv,
     env_ids: torch.Tensor | None = None,
     terrain_mode: str = "flat",
+    terrain_curriculum: bool = False,
 ) -> None:
     """Sample mixed terrain independently for each resetting environment."""
-    if terrain_mode == "mixed":
+    if terrain_curriculum and terrain_mode != "mixed":
+        raise ValueError("Terrain curriculum requires mixed terrain")
+    if terrain_mode == "mixed" and terrain_curriculum:
+        # Before the PPO wrapper is configured (including the first reset),
+        # every environment starts on flat terrain.
+        probability = getattr(env, "terrain_rough_probability", 0.0)
+        assign_mixed_terrain(env, env_ids, probability)
+    elif terrain_mode == "mixed":
         if env_ids is None:
             env_ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)
         else:

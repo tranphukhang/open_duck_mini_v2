@@ -232,7 +232,7 @@ def get_scene_cfg(
 # 9. EVENT CONFIGURATION
 # ==========================================================
 
-def get_event_cfg(terrain_mode="flat"):
+def get_event_cfg(terrain_mode="flat", terrain_curriculum=False):
 
     return {
         "bam_init": EventTermCfg(
@@ -243,7 +243,10 @@ def get_event_cfg(terrain_mode="flat"):
         "reset_scene_to_default": EventTermCfg(
             func=reset_robot_on_terrain,
             mode="reset",
-            params={"terrain_mode": terrain_mode},
+            params={
+                "terrain_mode": terrain_mode,
+                "terrain_curriculum": terrain_curriculum,
+            },
         ),
     }
 
@@ -493,7 +496,11 @@ def get_env_cfg(
     env_spacing=ENV_SPACING,
     manual_commands=False,
     terrain_mode="flat",
+    terrain_curriculum=False,
 ):
+
+    if terrain_curriculum and (terrain_mode != "mixed" or manual_commands):
+        raise ValueError("Terrain curriculum requires mixed automatic mode")
 
     return ManagerBasedRlEnvCfg(
 
@@ -512,7 +519,7 @@ def get_env_cfg(
         is_finite_horizon=False,
         scale_rewards_by_dt=True,
 
-        events=get_event_cfg(terrain_mode),
+        events=get_event_cfg(terrain_mode, terrain_curriculum),
 
         observations=get_observation_cfg(
             manual_commands=manual_commands,
