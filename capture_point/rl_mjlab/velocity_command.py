@@ -7,6 +7,8 @@ from mjlab.tasks.velocity.mdp.velocity_command import (
     UniformVelocityCommand, UniformVelocityCommandCfg,
 )
 
+from ..model_based.velocity_preview import VelocityPreview
+
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
 
@@ -69,6 +71,16 @@ class SmoothVelocityCommand(UniformVelocityCommand):
         velocity = start + sigma * (target - start)
         self.vel_command_w[ids] = torch.where((s >= 1.0).unsqueeze(-1), target, velocity)
         super()._update_command(env_ids)
+
+    @torch.no_grad()
+    def get_velocity_preview(self) -> VelocityPreview:
+        """Snapshot of the known horizontal command at the current tick."""
+        return VelocityPreview.from_ramp(
+            self.start_velocity_w[:, :2],
+            self.target_velocity_w[:, :2],
+            self.ramp_elapsed,
+            self.ramp_duration,
+        )
 
     @torch.no_grad()
     def compute(self, dt, env_ids=None):
