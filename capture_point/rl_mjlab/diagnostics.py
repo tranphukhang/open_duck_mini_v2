@@ -1,4 +1,4 @@
-"""Read-only diagnostics for Adaptive CP / Swing Height PPO.
+"""Read-only diagnostics for Adaptive CP / Swing Height / Step Timing PPO.
 
 Training: accumulate rollout samples on-device; write once per iteration.
 Evaluation: record the executed control tick, even if the environment resets.
@@ -14,10 +14,11 @@ from mjlab.rl import RslRlVecEnvWrapper
 from .adaptive_action import (
     ACTION_DIM, CP_GAIN_NOMINAL, CP_GAIN_MIN, CP_GAIN_MAX,
     SWING_HEIGHT_NOMINAL, SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, map_parameters, bound_action,
+    STEP_CONTROL_DT, STEP_TICKS_MIN, STEP_TICKS_MAX,
 )
 
 
-ACTION_NAMES = ("kx", "ky", "h")
+ACTION_NAMES = ("kx", "ky", "h", "T")
 AXIS_NAMES = ("x", "y")
 BOUND_TOL = 1e-6
 TANH_SAT_THRESHOLD = 0.99
@@ -42,7 +43,7 @@ class RolloutDiagnostics:
             raise ValueError(f"Invalid raw action shape: {raw_action.shape}")
         if mean.shape != raw_action.shape:
             raise ValueError(f"Unexpected Gaussian mean shape: {mean.shape}")
-        # Gaussian STD is broadcastable to (B,3). Each row is one policy sample.
+        # Gaussian STD is broadcastable to (B,4). Each row is one policy sample.
         std = torch.broadcast_to(std, raw_action.shape)
         # Copy values before the next policy call or in-place environment update.
         # WalkOutput belongs to the just-executed tick, including done rows.
@@ -53,6 +54,8 @@ class RolloutDiagnostics:
             "gain": output.cp_gain.detach().clone(),
             "gain_delta": gain_delta.detach().clone(),
             "height": output.swing_height.detach().clone(),
+            "step_ticks": output.step_ticks.detach().clone(),
+            "timing_update": (output.step_timing_update_allowed & output.valid).detach().clone(),
             "height_delta": height_delta.detach().clone(),
             "swing_started": output.swing_started.detach().clone(),
             "height_update_allowed": output.swing_height_update_allowed.detach().clone(),
@@ -167,15 +170,22 @@ class RolloutDiagnostics:
         metrics["Adaptive/mean_abs_height_delta_held_mm"] = conditional_average(height_delta_mm.abs(), ~height_update)
         metrics["CapturePoint/adjust_allowed_ratio"] = average(allowed)
         metrics["CapturePoint/adjust_allowed_count"] = allowed.float().sum()
+        timing = data["timing_update"].bool()
+        duration_ms = data["step_ticks"].float() * STEP_CONTROL_DT * 1000.0
+        metrics["Adaptive/step_duration_ms"] = conditional_average(duration_ms, timing)
+        metrics["Adaptive/step_timing_update_ratio"] = average(timing)
+        metrics["Adaptive/step_min_ratio"] = conditional_average(data["step_ticks"] == STEP_TICKS_MIN, timing)
+        metrics["Adaptive/step_max_ratio"] = conditional_average(data["step_ticks"] == STEP_TICKS_MAX, timing)
         metrics["Adaptive/rollout_sample_count"] = raw.new_tensor(raw.shape[0])
         return metrics
 
 
 TRACE_FIELDS = (
     "time_s", "gait_time_s",
-    "action_mean_kx", "action_mean_ky", "action_mean_h",
-    "requested_action_kx", "requested_action_ky", "requested_action_h",
-    "requested_gain_x", "requested_gain_y", "requested_height_m",
+    "action_mean_kx", "action_mean_ky", "action_mean_h", "action_mean_T",
+    "requested_action_kx", "requested_action_ky", "requested_action_h", "requested_action_T",
+    "requested_gain_x", "requested_gain_y", "requested_height_m", "requested_step_s",
+    "applied_step_s", "dsp_s", "ssp_s", "timing_update_allowed",
     "gain_x", "gain_y", "gain_delta_x", "gain_delta_y", "gain_rate_l2",
     "swing_height_m", "swing_started", "swing_height_update_allowed", "height_delta_m",
     "cp_adjust_allowed", "cp_raw_x_m", "cp_raw_y_m",
@@ -203,7 +213,7 @@ class EvaluationTrace:
         if action.shape != (1, ACTION_DIM):
             raise ValueError("Evaluation trace requires exactly one environment")
         requested = bound_action(action)
-        gain_request, height_request = map_parameters(requested)
+        gain_request, height_request, step_request = map_parameters(requested)
         time_outs = extras.get("time_outs")
         if time_outs is None:
             time_outs = torch.zeros_like(dones)
@@ -211,7 +221,12 @@ class EvaluationTrace:
         # mode records a constant raw action for nominal parameters (no Actor).
         row = torch.cat((
             output.cp_time[0:1], action[0], requested[0], gain_request[0],
-            height_request[0:1], output.cp_gain[0], gain_delta[0],
+            height_request[0:1], step_request[0:1].float() * self.dt,
+            output.step_ticks[0:1].float() * self.dt,
+            output.dsp_ticks[0:1].float() * self.dt,
+            (output.step_ticks - output.dsp_ticks)[0:1].float() * self.dt,
+            output.step_timing_update_allowed[0:1].float(),
+            output.cp_gain[0], gain_delta[0],
             gain_delta[0].square().sum().reshape(1), output.swing_height[0:1],
             output.swing_started[0:1].float(),
             output.swing_height_update_allowed[0:1].float(), height_delta[0:1],
@@ -223,6 +238,8 @@ class EvaluationTrace:
         )).detach().cpu().tolist()
         self.step_count += 1
         # Reference command generated for t_(k+1); cp_time is t_k.
+        if len(row) + 1 != len(TRACE_FIELDS):
+            raise RuntimeError("Evaluation trace field count mismatch")
         self.rows.append([self.step_count * self.dt, *row])
 
     def close(self):
@@ -251,8 +268,11 @@ def plot_evaluation(rows, mode="adaptive_rl"):
         raise ValueError("Invalid evaluation sample shape")
     data = {name: values[:, i] for i, name in enumerate(TRACE_FIELDS)}
     figures = []
-    t = data["time_s"]
-    reset_times = t[data["done"] > 0.5]
+    # Trace time_s is the end of each physics interval. Action and CP
+    # fields describe the decision at its start. Use one global t_k axis.
+    end_t = data["time_s"]
+    t = end_t - end_t[0]
+    reset_times = end_t[data["done"] > 0.5]
     manual_reset_times = t[1:][(np.diff(data["gait_time_s"]) < -1e-6) & (data["done"][:-1] <= 0.5)]
     # A manual reset may not emit done; mark both sources.
     reset_times = np.unique(np.concatenate((reset_times, manual_reset_times)))
@@ -266,11 +286,11 @@ def plot_evaluation(rows, mode="adaptive_rl"):
                 ax.axvline(rt, color="0.65", ls=":", lw=0.8)
             ax.grid(True, alpha=0.25)
             ax.legend(loc="best", fontsize=9)
-        axes[-1].set_xlabel("Simulation time (s)")
+        axes[-1].set_xlabel("Control decision time t_k (s)")
         fig.tight_layout()
         figures.append(fig)
 
-    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+    fig, axes = plt.subplots(ACTION_DIM, 1, figsize=(10, 10), sharex=True)
     fig.suptitle(f"{mode}: deterministic actions (before/after tanh)")
     for ax, name in zip(axes, ACTION_NAMES):
         ax.plot(t, data[f"action_mean_{name}"], label="Actor mean / fixed baseline raw action")
@@ -328,6 +348,21 @@ def plot_evaluation(rows, mode="adaptive_rl"):
         ax.plot(t, 1000.0 * data[f"cp_limited_{axis}_m"], label="After dead zone + limit")
         ax.plot(t, 1000.0 * data[f"cp_landing_offset_{axis}_m"], "--", label="Stored landing offset")
         ax.set_ylabel(f"Correction {axis} (mm)")
+    finish(fig, axes)
+    # Additional figure: actual timing decisions, not just Actor output.
+    fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
+    fig.suptitle(f"{mode}: adaptive step timing")
+    commit = data["timing_update_allowed"] > 0.5
+    axes[0].step(t, 1000.0 * data["requested_step_s"], where="post", ls="--", label="Requested duration")
+    axes[0].step(t, 1000.0 * data["applied_step_s"], where="post", label="Applied duration")
+    axes[0].scatter(t[commit], 1000.0 * data["applied_step_s"][commit], s=12, label="New-step commit")
+    axes[0].set_ylabel("Step duration (ms)")
+    axes[1].step(t, 1000.0 * data["dsp_s"], where="post", label="DSP")
+    axes[1].step(t, 1000.0 * data["ssp_s"], where="post", label="SSP")
+    axes[1].set_ylabel("Phase duration (ms)")
+    axes[2].step(t, commit.astype(float), where="post", label="Timing update allowed")
+    axes[2].set_yticks([0, 1])
+    axes[2].set_ylabel("Commit window")
     finish(fig, axes)
     return figures
 

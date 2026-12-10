@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import math
 from typing import Any
 
 import torch
@@ -17,6 +18,9 @@ from .adaptive_action import (
     ACTION_DIM,
     CP_GAIN_NOMINAL,
     SWING_HEIGHT_NOMINAL,
+    STEP_CONTROL_DT,
+    STEP_TICKS_NOMINAL,
+    STEP_TICKS_MIN,
 )
 
 from .robot_cfg import FOOT_GEOM_NAMES
@@ -67,6 +71,17 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                     "WalkConfig nominal parameters must "
                     "match the adaptive action mapping"
                 )
+
+        if not self.manual_commands:
+            if (not math.isclose(self._walk_config.dt, STEP_CONTROL_DT, abs_tol=1e-9, rel_tol=0)
+                    or not math.isclose(self._walk_config.period_phase / 2.0,
+                                        STEP_TICKS_NOMINAL * STEP_CONTROL_DT,
+                                        abs_tol=1e-9, rel_tol=0)):
+                raise ValueError("Adaptive timing requires dt=0.02 s and nominal step=0.20 s")
+            min_ticks = max(2, math.ceil(self._walk_config.horizon /
+                                        (self._walk_config.num_footsteps - 3)))
+            if STEP_TICKS_MIN < min_ticks:
+                raise ValueError("Adaptive timing range exceeds the MPC footstep preview")
 
         super().__init__(
             cfg=cfg,

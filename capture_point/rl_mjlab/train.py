@@ -19,6 +19,7 @@ from .terrain_curriculum import (
 )
 
 from .reward_curriculum import apply_reward_weights
+from .adaptive_action import STEP_TICKS_MIN, STEP_TICKS_NOMINAL, STEP_TICKS_MAX
 
 from .env_cfg import (
     JOINT_NAMES,
@@ -88,7 +89,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.step_limit = torch.as_tensor(
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
-        self.sums = torch.zeros(12, device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(16, device=self.device, dtype=torch.float32)
         self._apply_schedule()
         # Restore schedule before initial resumed episodes and observations.
         if resume:
@@ -121,6 +122,10 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         rough_h = eligible & rough
         cp = output.cp_adjust_allowed.bool() & output.valid.bool()
         saturated = (output.cp_limited.abs() >= self.step_limit - 1e-6).any(dim=1)
+        # Count each valid committed step once; do not bias the mean
+        # towards longer steps just because they occupy more ticks.
+        timing = output.step_timing_update_allowed.bool() & output.valid.bool()
+        step_ms = output.step_ticks.float() * env.step_dt * 1000.0
         # All statistics use the executed tick, including done rows. For height
         # and CP statistics omit invalid controller outputs and inactive ticks.
         self.sums += torch.stack((
@@ -130,6 +135,9 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             (cp & saturated).float().sum(), cp.float().sum(),
             action_l2.sum(), torque_l2.sum(),
             torch.where(eligible, h, 0.0).sum(), eligible.float().sum(),
+            torch.where(timing, step_ms, 0.0).sum(), timing.float().sum(),
+            (timing & (output.step_ticks == STEP_TICKS_MIN)).float().sum(),
+            (timing & (output.step_ticks == STEP_TICKS_MAX)).float().sum(),
         ))
         completed = self.clock.advance()
         if completed is not None:
@@ -146,6 +154,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             "Adaptive/mean_gain_x": a[0] / n,
             "Adaptive/mean_gain_y": a[1] / n,
             "Action/rate_l2": a[8] / n,
+            "Adaptive/step_timing_update_ratio": a[13] / n,
             "Actuator/torque_rms_nm": max(0.0, a[9] / (n * len(JOINT_NAMES))) ** 0.5,
             "Curriculum/action_rate_weight": self.weights["action_rate_l2"],
             "Curriculum/joint_torque_weight": self.weights["joint_torques_l2"],
@@ -155,6 +164,9 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             ("Adaptive/swing_height_flat_mm", a[2], a[3]),
             ("Adaptive/swing_height_rough_mm", a[4], a[5]),
             ("CapturePoint/saturation_ratio", a[6], a[7]),
+            ("Adaptive/step_duration_ms", a[12], a[13]),
+            ("Adaptive/step_min_ratio", a[14], a[13]),
+            ("Adaptive/step_max_ratio", a[15], a[13]),
         ):
             if denominator > 0:
                 logs[name] = numerator / denominator
@@ -172,7 +184,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
 def parse_args():
 
     parser = argparse.ArgumentParser(
-        description="Train Model-Based + Adaptive CP/Swing PPO."
+        description="Train Model-Based + Adaptive CP/Swing/Timing PPO."
     )
 
     parser.add_argument(
@@ -328,12 +340,12 @@ def main():
 
     print(
         f"Actions: {ACTION_DIM} | "
-        "Gaussian -> tanh -> linear mapping"
+        "Gaussian -> tanh -> linear mapping (timing rounded to ticks)"
     )
 
     print(
         "Rate penalty: squared change of requested actions "
-        "(all 3 actions after tanh)"
+        "(all 4 actions after tanh)"
     )
 
     print(
@@ -353,6 +365,11 @@ def main():
         f"baseline/reset={SWING_HEIGHT_NOMINAL}, "
         f"min={SWING_HEIGHT_MIN}, "
         f"max={SWING_HEIGHT_MAX}"
+    )
+
+    print(
+        f"Step timing (ticks): min={STEP_TICKS_MIN}, nominal={STEP_TICKS_NOMINAL}, "
+        f"max={STEP_TICKS_MAX}; update only at the new step boundary"
     )
 
     print(

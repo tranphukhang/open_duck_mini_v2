@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 # 1. ACTION PARAMETERS
 # ==========================================================
 
-ACTION_DIM = 3
+ACTION_DIM = 4
 
 CP_GAIN_NOMINAL = (0.3, 0.3)
 CP_GAIN_MIN = (0.05, 0.05)
@@ -25,6 +25,12 @@ CP_GAIN_MAX = (0.5, 0.5)
 SWING_HEIGHT_NOMINAL = 0.010
 SWING_HEIGHT_MIN = 0.007
 SWING_HEIGHT_MAX = 0.03
+
+# Timing bounds in integer control ticks (dt = 0.02 s).
+STEP_TICKS_MIN = 8
+STEP_TICKS_NOMINAL = 10
+STEP_TICKS_MAX = 12
+STEP_CONTROL_DT = 0.02
 
 
 # ==========================================================
@@ -39,7 +45,7 @@ def bound_action(raw_action: torch.Tensor) -> torch.Tensor:
 def map_parameters(action: torch.Tensor):
 
     if action.ndim != 2 or action.shape[1] != ACTION_DIM:
-        raise ValueError("Expected action shape (B,3)")
+        raise ValueError("Expected action shape (B,4)")
 
     lower = action.new_tensor(CP_GAIN_MIN)
     upper = action.new_tensor(CP_GAIN_MAX)
@@ -54,12 +60,18 @@ def map_parameters(action: torch.Tensor):
         SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
     )
 
-    return gain, height
+    # torch.round uses ties-to-even; deployment must use the same rule.
+    step_ticks = torch.round(
+        STEP_TICKS_NOMINAL + 0.5 * (STEP_TICKS_MAX - STEP_TICKS_MIN) * action[:, 3]
+    ).long().clamp(STEP_TICKS_MIN, STEP_TICKS_MAX)
+
+    return gain, height, step_ticks
 
 
 def normalize_parameters(
     gain: torch.Tensor,
     height: torch.Tensor,
+    step_ticks=None,
 ):
 
     lower = gain.new_tensor(CP_GAIN_MIN)
@@ -73,8 +85,14 @@ def normalize_parameters(
         SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
     ) - 1.0
 
+    ticks = torch.as_tensor(
+        STEP_TICKS_NOMINAL if step_ticks is None else step_ticks,
+        dtype=gain.dtype, device=gain.device,
+    ).expand_as(height)
+    at = 2.0 * (ticks - STEP_TICKS_MIN) / (STEP_TICKS_MAX - STEP_TICKS_MIN) - 1.0
+
     return torch.cat(
-        (ak, ah[:, None]),
+        (ak, ah[:, None], at[:, None]),
         dim=1,
     ).clamp(-1.0, 1.0)
 
@@ -259,13 +277,14 @@ class AdaptiveAction(ActionTerm):
 
         else:
 
-            gain, height = map_parameters(
+            gain, height, step_ticks = map_parameters(
                 self._requested_action
             )
 
             output = manager.step_prepared(
                 cp_gain=gain,
                 swing_height=height,
+                step_ticks=step_ticks,
             )
 
         # 5. Store applied CP gains for transition diagnostics.
@@ -326,6 +345,7 @@ class AdaptiveAction(ActionTerm):
         normalized = normalize_parameters(
             selected_gain,
             height,
+            step_ticks=round(cfg.period_phase / (2.0 * cfg.dt)),
         )
 
         self._requested_action[ids] = normalized

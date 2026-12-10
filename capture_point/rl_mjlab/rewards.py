@@ -135,7 +135,7 @@ def action_rate_l2(
 ) -> torch.Tensor:
 
     """
-    Penalize changes of all three requested actions
+    Penalize changes of all four requested actions
     after tanh and before physical parameter mapping.
     """
 

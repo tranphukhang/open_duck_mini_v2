@@ -37,6 +37,11 @@ def previous_requested_action(env: ModelBasedEnv) -> torch.Tensor:
     return env.action_manager.get_term("adaptive_action").requested_action
 
 
+def applied_step_duration(env: ModelBasedEnv) -> torch.Tensor:
+    """Current held step duration at observation time t_k, seconds (B,1)."""
+    return env.model_based_manager.applied_step_duration
+
+
 def actual_foot_contacts(env: ModelBasedEnv) -> torch.Tensor:
     """Actual contacts in [left, right] order; critic only."""
     sensor = env.scene[FOOT_CONTACT_SENSOR_NAME]

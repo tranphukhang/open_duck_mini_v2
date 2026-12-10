@@ -383,6 +383,7 @@ def run_headless(
     # Separate SSP transitions from height update events.
     swing_count = 0
     height_update_count = 0
+    timing_update_count = 0
 
     # --------------------------------------------------
     # Evaluation loop
@@ -416,6 +417,7 @@ def run_headless(
             (
                 output.cp_gain,
                 output.swing_height[:, None],
+                output.step_ticks[:, None].float() * env.step_dt,
             ),
             dim=1,
         )
@@ -444,6 +446,8 @@ def run_headless(
         height_update_count += int(
             output.swing_height_update_allowed.sum().item()
         )
+
+        timing_update_count += int(output.step_timing_update_allowed.sum().item())
 
         # Asymmetric Actor-Critic: validate both groups.
 
@@ -547,6 +551,9 @@ def run_headless(
             f"{height_update_count / swing_count:.4f}"
         )
 
+    print(f"Timing commits: {timing_update_count}")
+    # These parameter means are over control ticks, unlike the per-step
+    # boundary-weighted timing mean in train.py.
     pmean = parameter_sum / (
         num_steps * NUM_ENVS
     )
@@ -556,6 +563,7 @@ def run_headless(
             "Kx",
             "Ky",
             "Swing height (m)",
+            "Step duration (s)",
         )
     ):
 
