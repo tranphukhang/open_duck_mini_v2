@@ -107,7 +107,11 @@ def run(args):
 
     swing_height = args.swing_height_mm * 1e-3
     if not (math.isfinite(swing_height) and SWING_HEIGHT_MIN <= swing_height <= SWING_HEIGHT_MAX):
-        raise ValueError("--swing-height-mm must be between 5 and 20.")
+        raise ValueError(
+            f"--swing-height-mm must be between "
+            f"{SWING_HEIGHT_MIN * 1000:g} and "
+            f"{SWING_HEIGHT_MAX * 1000:g}."
+        )
     walk_cfg = WalkConfig(swing_height=swing_height)
 
     env_cfg = get_env_cfg(
