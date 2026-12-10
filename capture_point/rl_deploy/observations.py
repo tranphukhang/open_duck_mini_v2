@@ -277,8 +277,8 @@ class ObservationBuilder:
                 "be tanh-bounded."
             )
 
-        # Match the original MJLab computation
-        # in float32, including gait phase.
+        # Match MJLab: both use the same scheduler at t_k,
+        # before adaptive parameters and the scheduler clock advance.
 
         dcm = (
             controller.com_position_error
@@ -286,23 +286,7 @@ class ObservationBuilder:
             / controller.capture_point.omega
         )
 
-        phase = (
-            2.0
-            * math.pi
-            * torch.remainder(
-                controller.scheduler.t,
-                controller.cfg.period_phase,
-            )
-            / controller.cfg.period_phase
-        )
-
-        gait = torch.stack(
-            (
-                torch.sin(phase),
-                torch.cos(phase),
-            ),
-            dim=-1,
-        )
+        gait = controller.scheduler.gait_phase()
 
         (
             v_b,

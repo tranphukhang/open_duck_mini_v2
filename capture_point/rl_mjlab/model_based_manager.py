@@ -59,9 +59,8 @@ class ModelBasedManager:
         self.dcm_error.copy_(
             controller.com_position_error + controller.com_velocity_error / omega
         )
-        phase = 2.0 * math.pi * torch.remainder(scheduler.t, self.config.period_phase) / self.config.period_phase
-        self.gait_phase[:, 0] = torch.sin(phase)
-        self.gait_phase[:, 1] = torch.cos(phase)
+        # Scheduler phase at t_k, before policy inference.
+        self.gait_phase.copy_(scheduler.gait_phase())
         base_pos_p, base_rot_p = self.adapter.read_base_pose()
         feet_b = self.points_to_body(state.feet_pos, base_pos_p, base_rot_p)
         self.actual_foot_positions_b.copy_(feet_b.reshape(self.num_envs, 6))
@@ -97,10 +96,12 @@ class ModelBasedManager:
         self.prepared = True
 
     @torch.no_grad()
-    def step_prepared(self, *, cp_gain=None, swing_height=None):
+    def step_prepared(self, *, cp_gain=None, swing_height=None, step_ticks=None):
         if not self.prepared:
             raise RuntimeError("Call prepare() before step_prepared()")
-        self.output = self.controller.step_prepared(cp_gain=cp_gain, swing_height=swing_height)
+        self.output = self.controller.step_prepared(
+            cp_gain=cp_gain, swing_height=swing_height, step_ticks=step_ticks,
+        )
         self.q_mb.copy_(self.output.q_cmd)
         self.prepared = False
         return self.output
