@@ -4,8 +4,8 @@
 Run from the repository root, in the original MJLab training environment:
     python -m capture_point.rl_mjlab.export_policy --checkpoint latest
 
-The ONNX graph takes a raw float32 observation (1, 23) and returns
-an already tanh-bounded action (1, 3). Do NOT apply tanh again.
+The ONNX graph takes a raw float32 observation (1, 24) and returns
+an already tanh-bounded action (1, 4). Do NOT apply tanh again.
 """
 from __future__ import annotations
 
@@ -32,8 +32,10 @@ from .adaptive_action import (
     CP_GAIN_MIN, CP_GAIN_MAX, CP_GAIN_NOMINAL,
     SWING_HEIGHT_MIN, SWING_HEIGHT_MAX, SWING_HEIGHT_NOMINAL,
     bound_action, map_parameters, nominal_raw_action,
+    STEP_TICKS_MIN, STEP_TICKS_NOMINAL, STEP_TICKS_MAX, STEP_CONTROL_DT,
 )
 from .agent_cfg import get_ppo_cfg, SEED
+from ..rl_deploy.adaptive_action import AdaptiveActionMapper
 from .diagnostics import DiagnosticVecEnv
 from .env import ModelBasedEnv, validate_policy_env
 from .env_cfg import OBS_DIM, ACTION_DIM, CONTROL_DT, PHYSICS_DT, DECIMATION, VX_RANGE
@@ -49,7 +51,7 @@ OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy" / "policies"
 OPSET = 13
 MAX_IR_VERSION = 7
 ATOL = 1e-5
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 # Observation layout must match the Actor observation
@@ -62,7 +64,7 @@ OBS_LAYOUT = [
     ("projected_gravity", 3, "unit vector", "body"),
     ("actual_foot_positions", 6, "m", "body, Lx Ly Lz Rx Ry Rz"),
     ("gait_phase", 2, "unitless", "sin(phi), cos(phi)"),
-    ("previous_requested_action", 3, "unitless", "previous tanh action"),
+    ("previous_requested_action", 4, "unitless", "previous tanh action"),
 ]
 
 
@@ -538,11 +540,11 @@ def export_and_verify(
             "ONNX action outside [-1, 1]"
         )
 
-    gain_ref, height_ref = map_parameters(
+    gain_ref, height_ref, ticks_ref = map_parameters(
         bounded_ref
     )
 
-    gain_onnx, height_onnx = map_parameters(
+    gain_onnx, height_onnx, ticks_onnx = map_parameters(
         torch.from_numpy(result)
     )
 
@@ -557,6 +559,16 @@ def export_and_verify(
         height_onnx.numpy(),
         height_ref.numpy(),
     )
+
+    # Timing is discrete. Small FP32 differences near a half-integer
+    # must not be hidden by the continuous-action tolerance.
+    if not torch.equal(ticks_ref, ticks_onnx):
+        mismatch = int((ticks_ref != ticks_onnx).sum().item())
+        raise RuntimeError(
+            f"Step timing parity failed for {mismatch} sample(s): "
+            "ONNX and original Actor crossed a rounding threshold."
+        )
+    errors["step_ticks_max_abs"] = 0
 
     return graph, errors
 
@@ -652,27 +664,37 @@ def make_metadata(
                 "cp_gain_x",
                 "cp_gain_y",
                 "swing_height_m",
+                "step_ticks",
             ],
 
             "lower": [
                 *CP_GAIN_MIN,
                 SWING_HEIGHT_MIN,
+                STEP_TICKS_MIN,
             ],
 
             "upper": [
                 *CP_GAIN_MAX,
                 SWING_HEIGHT_MAX,
+                STEP_TICKS_MAX,
             ],
 
             "nominal": [
                 *CP_GAIN_NOMINAL,
                 SWING_HEIGHT_NOMINAL,
+                STEP_TICKS_NOMINAL,
             ],
 
             "formula": (
-                "lower + 0.5 * "
-                "(action + 1) * (upper - lower)"
+                "first 3: lower + 0.5 * (action + 1) * (upper - lower); "
+                "step ticks: round(nominal + 0.5 * (max - min) * action[3])"
             ),
+            "step_timing": {
+                "unit": "control_ticks",
+                "dt_s": STEP_CONTROL_DT,
+                "rounding": "nearest_ties_to_even",
+                "update": "new_step_boundary_before_footstep_planning",
+            },
 
             "reset_previous_action": previous,
 
@@ -724,10 +746,10 @@ def main():
 
     args = parse_args()
 
-    if (OBS_DIM, ACTION_DIM) != (23, 3):
+    if (OBS_DIM, ACTION_DIM) != (24, 4):
         raise RuntimeError(
             "Exporter expects the current "
-            "23D/3D policy contract"
+            "24D/4D policy contract"
         )
 
     checkpoint = find_checkpoint(
@@ -799,6 +821,20 @@ def main():
             walk_cfg,
             git,
         )
+
+        # Check the actual NumPy deployment mapper against the Torch
+        # mapper on identical bounded inputs, including exact ties.
+        mapper = AdaptiveActionMapper(metadata)
+        probes = torch.zeros((9, ACTION_DIM), dtype=torch.float32)
+        probes[:, 3] = torch.tensor([-1., -.75, -.5, -.25, 0., .25, .5, .75, 1.])
+        inputs = torch.cat((bounded.detach().cpu(), probes), dim=0)
+        g, h, ticks = map_parameters(inputs)
+        expected = torch.cat((g, h[:, None], ticks[:, None].float()), dim=1).numpy()
+        mapped = np.stack([mapper.parameters(row.numpy())[0] for row in inputs])
+        np.testing.assert_allclose(mapped[:, :3], expected[:, :3], atol=1e-7, rtol=0)
+        np.testing.assert_array_equal(mapped[:, 3], expected[:, 3])
+        metadata["validation"]["numpy_mapping_samples"] = int(len(inputs))
+        metadata["validation"]["numpy_step_ticks_max_abs"] = 0
 
         meta_path = Path(tmp) / "metadata.json"
 

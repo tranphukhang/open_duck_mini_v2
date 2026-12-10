@@ -594,6 +594,7 @@ def run(argv=None):
     swing_start_count = 0
 
     height_update_count = 0
+    committed_step_ticks = []
 
     min_z = math.inf
 
@@ -702,6 +703,7 @@ def run(argv=None):
                     .numpy(),
 
                     out.swing_height[0].item(),
+                    int(out.step_ticks[0].item()),
                 ]
 
                 # --------------------------------------
@@ -809,6 +811,8 @@ def run(argv=None):
                 requested.append(req)
 
                 applied.append(app)
+                if bool(out.step_timing_update_allowed[0].item()) and bool(out.valid[0].item()):
+                    committed_step_ticks.append(int(out.step_ticks[0].item()))
 
                 started = bool(
                     out.swing_started[0]
@@ -895,6 +899,7 @@ def run(argv=None):
                         out,
                         data,
                         cmd,
+                        requested_step_ticks=int(req[3]),
                     )
 
                 # --------------------------------------
@@ -1015,6 +1020,7 @@ def run(argv=None):
                         f"Ky={app[1]:.3f} | "
 
                         f"h={1000 * app[2]:.2f} mm | "
+                        f"T_step={1000 * dt * app[3]:.0f} ms | "
 
                         f"tilt={tilt:.1f} deg"
                     )
@@ -1138,6 +1144,14 @@ def run(argv=None):
                 )
 
             # ----------------------------------------------
+            # Step timing statistics: weight by committed steps,
+            # not by duration (number of control samples).
+            if committed_step_ticks:
+                durations_ms = np.asarray(committed_step_ticks) * dt * 1000.0
+                print(f"Step timing commits: {len(committed_step_ticks)} | "
+                      f"duration min={durations_ms.min():.1f}, "
+                      f"mean={durations_ms.mean():.1f}, max={durations_ms.max():.1f} ms")
+
             # Requested and applied parameter ranges
             # ----------------------------------------------
 
@@ -1162,7 +1176,7 @@ def run(argv=None):
 
                     f"max={a.max(0)} "
 
-                    "(Kx, Ky, h in m)"
+                    "(Kx, Ky, h in m, step ticks)"
                 )
 
         # --------------------------------------------------

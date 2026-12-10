@@ -139,12 +139,18 @@ class AdaptiveController:
         self.mapper = AdaptiveActionMapper(
             meta
         )
+        if not math.isclose(self.mapper.dt, self.dt, abs_tol=1e-10, rel_tol=0):
+            raise ValueError("Step timing dt differs from WalkConfig")
+        min_ticks = max(2, math.ceil(self.config.horizon / (self.config.num_footsteps - 3)))
+        if int(self.mapper.lower[3]) < min_ticks:
+            raise ValueError("Step timing range exceeds the MPC footstep preview")
 
         np.testing.assert_allclose(
             self.mapper.nominal,
             [
                 *self.config.step_gain,
                 self.config.swing_height,
+                self.controller.scheduler.nominal_step_ticks,
             ],
             atol=1e-7,
             rtol=0,
@@ -291,7 +297,7 @@ class AdaptiveController:
         try:
 
             # ----------------------------------------------
-            # 3. Build raw 23D Actor observation
+            # 3. Build raw 24D Actor observation
             # ----------------------------------------------
 
             obs = self.builder.build(
@@ -316,7 +322,7 @@ class AdaptiveController:
             # 5. Map action to physical parameters
             # ----------------------------------------------
 
-            gain, height = self.mapper.map(
+            gain, height, step_ticks = self.mapper.map(
                 action
             )
 
@@ -324,12 +330,13 @@ class AdaptiveController:
             # 6. Execute CP / MPC / Swing / WBIK
             # ----------------------------------------------
 
-            # WalkController determines whether the
-            # requested swing height can be applied.
+            # WalkController latches step timing only at the new step,
+            # before planning the nominal foothold, and gates swing height.
 
             out = self.controller.step_prepared(
                 cp_gain=gain,
                 swing_height=height,
+                step_ticks=step_ticks,
             )
 
             if (
@@ -504,6 +511,8 @@ def main():
 
     swing_start_count = 0
     height_update_count = 0
+    timing_update_count = 0
+    committed_ticks = []
 
     base_id = adaptive.builder.base_id
 
@@ -607,7 +616,7 @@ def main():
         )
 
         # --------------------------------------------------
-        # Validate 23D observation
+        # Validate 24D observation
         # --------------------------------------------------
 
         if adaptive.last_observation.shape != (
@@ -633,7 +642,7 @@ def main():
             rtol=0,
         )
         np.testing.assert_allclose(
-            adaptive.last_observation[:, 20:23],
+            adaptive.last_observation[:, 20:24],
             previous,
             atol=1e-7,
             rtol=0,
@@ -651,6 +660,23 @@ def main():
         # --------------------------------------------------
 
         req = adaptive.last_requested_parameters[0]
+
+        # Independent method-B check: a request at t_k must affect the
+        # current step only when t_k is its first tick (including reset).
+        expected_timing_update = local_tick == 0
+        expected_ticks = int(req[3]) if expected_timing_update else step_ticks
+        applied_ticks = int(out.step_ticks[0].item())
+        if bool(out.step_timing_update_allowed[0].item()) != expected_timing_update:
+            raise AssertionError(f"Unexpected timing update at control tick {k}")
+        if applied_ticks != expected_ticks:
+            raise AssertionError(f"Step duration mismatch at tick {k}: {applied_ticks} != {expected_ticks}")
+        expected_dsp = max(1, min(applied_ticks - 1,
+                                  round(2.0 * adaptive.config.double_support * applied_ticks)))
+        if int(out.dsp_ticks[0].item()) != expected_dsp:
+            raise AssertionError(f"DSP tick count mismatch at tick {k}")
+        if expected_timing_update:
+            timing_update_count += 1
+            committed_ticks.append(applied_ticks)
 
         h = (
             out.swing_height
@@ -757,7 +783,7 @@ def main():
         )
 
         applied.append(
-            np.r_[gain, h]
+            np.r_[gain, h, applied_ticks]
         )
 
         # --------------------------------------------------
@@ -858,7 +884,7 @@ def main():
         print(
             f"{name} min: {a.min(axis=0)}; "
             f"max: {a.max(axis=0)} "
-            "(Kx, Ky, height m)"
+            "(Kx, Ky, height m, step ticks)"
         )
 
     print(
@@ -896,8 +922,15 @@ def main():
         f"{max_tilt:.2f} deg"
     )
 
+    print(f"Step timing commits: {timing_update_count}")
+    if committed_ticks:
+        print(f"Committed step durations (ms): min={1000*adaptive.dt*min(committed_ticks):.1f}, "
+              f"mean={1000*adaptive.dt*np.mean(committed_ticks):.1f}, "
+              f"max={1000*adaptive.dt*max(committed_ticks):.1f}")
+    print("PASS: Method-B step timing latch and DSP/SSP duration.")
+
     print(
-        "PASS: 23D Actor observation."
+        "PASS: 24D Actor observation."
     )
 
     print(

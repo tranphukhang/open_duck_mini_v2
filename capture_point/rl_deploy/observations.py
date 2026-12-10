@@ -24,10 +24,10 @@ OBS_LAYOUT = (
     ("projected_gravity", 3),
     ("actual_foot_positions", 6),
     ("gait_phase", 2),
-    ("previous_requested_action", 3),
+    ("previous_requested_action", 4),
 )
 
-OBS_DIM = 23
+OBS_DIM = 24
 
 
 def _array(value):
@@ -127,7 +127,7 @@ class ObservationBuilder:
         )
 
         if (
-            action.shape != (3,)
+            action.shape != (4,)
             or not np.isfinite(action).all()
             or np.any(np.abs(action) > 1)
         ):
@@ -136,7 +136,7 @@ class ObservationBuilder:
                 "Invalid reset previous action."
             )
 
-        return action.reshape(1, 3).copy()
+        return action.reshape(1, 4).copy()
 
     def base_observations(self, data, state):
         """Root-link origin velocity, gyro, gravity and feet, all body-relative.
@@ -211,7 +211,7 @@ class ObservationBuilder:
         vx,
         previous_action,
     ):
-        """Return contiguous raw float32 observation (1,23),
+        """Return contiguous raw float32 observation (1,24),
         before normalization.
         """
 
@@ -256,16 +256,16 @@ class ObservationBuilder:
         )
 
         if previous.shape not in (
-            (3,),
-            (1, 3),
+            (4,),
+            (1, 4),
         ):
 
             raise ValueError(
                 "Expected previous action "
-                "shape (3,) or (1,3)."
+                "shape (4,) or (1,4)."
             )
 
-        previous = previous.reshape(3)
+        previous = previous.reshape(4)
 
         if (
             not np.isfinite(previous).all()
@@ -298,7 +298,7 @@ class ObservationBuilder:
             state,
         )
 
-        # Actor observation: 23D.
+        # Actor observation: 24D.
         #
         # The order must match training and
         # exported ONNX metadata exactly.
@@ -329,7 +329,7 @@ class ObservationBuilder:
             # 7. Gait phase: 2D.
             _array(gait).reshape(2),
 
-            # 8. Previous requested action: 3D.
+            # 8. Previous requested action: 4D.
             previous,
 
         )).reshape(1, OBS_DIM)
@@ -502,7 +502,7 @@ def main():
     # Previous requested action at reset.
 
     np.testing.assert_allclose(
-        obs[0, 20:23],
+        obs[0, 20:24],
         builder.initial_previous_action()[0],
         atol=1e-7,
         rtol=0,
@@ -558,7 +558,7 @@ def main():
     controller.step_prepared()
 
     print(
-        "PASS: 23D MuJoCo observation "
+        "PASS: 24D MuJoCo observation "
         "+ standalone ONNX inference."
     )
 
