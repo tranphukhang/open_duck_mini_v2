@@ -13,21 +13,17 @@ from mjlab.terrains import (
 from mjlab.utils.spec_config import GeomCfg
 
 from .bam_actuator import reset_robot_to_home
+from ..terrain_params import (
+    GROUND_FRICTION, TERRAIN_SEED, TERRAIN_SIZE, TERRAIN_BORDER_WIDTH,
+    TERRAIN_EDGE_MARGIN, GRID_WIDTH, GRID_HEIGHT_RANGE, GRID_PLATFORM_WIDTH,
+    GRID_BORDER_WIDTH,
+)
 
 if TYPE_CHECKING:
     from .env import ModelBasedEnv
 
 
 TERRAIN_MODES = ("flat", "rough", "mixed")
-GROUND_FRICTION = 0.6
-TERRAIN_SEED = 42
-TERRAIN_SIZE = (4.0, 4.0)  # square patch [m]
-TERRAIN_BORDER_WIDTH = 0.5  # generator's outer border [m]
-TERRAIN_EDGE_MARGIN = 0.20  # stop before leaving assigned patch [m]
-GRID_WIDTH = 0.20
-GRID_HEIGHT_RANGE = (0.005, 0.005)  # fixed half-amplitude bound [m]
-GRID_PLATFORM_WIDTH = 0.40
-GRID_BORDER_WIDTH = 0.20  # internal patch border [m]
 
 
 def _collision_cfg():

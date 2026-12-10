@@ -142,6 +142,8 @@ def show_results(samples, ramps, dt):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xml", default=None)
+    parser.add_argument("--terrain", choices=("flat", "rough"), default="flat")
+    parser.add_argument("--swing-height-mm", type=float, default=10.0)
     parser.add_argument("--speed", type=float, default=1.0, help="GUI playback speed")
     parser.add_argument("--no-gui", action="store_true")
     parser.add_argument("--no-plot", action="store_true")
@@ -151,13 +153,17 @@ def main(argv=None):
     if not math.isfinite(args.speed) or args.speed <= 0:
         parser.error("--speed must be positive and finite")
 
+    if not math.isfinite(args.swing_height_mm) or args.swing_height_mm <= 0:
+        parser.error("--swing-height-mm must be positive and finite")
+
     import mujoco
+    from .terrain_cfg import load_terrain_model, out_of_terrain_patch
     from .actuator_interface import ActuatorInterface
     from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
     from .run_common import (find_mjcf, initialize_simulation,
                              adaptive_ramp_duration, runner_command_time)
 
-    config = WalkConfig()
+    config = WalkConfig(swing_height=args.swing_height_mm / 1000.0)
     dt = config.dt
     ramps = ramp_times(config.period_phase, adaptive_ramp_duration)
     n = round(DURATION / dt)
@@ -167,7 +173,7 @@ def main(argv=None):
         raise ValueError("Command issue times must align with control ticks")
 
     xml = find_mjcf(args.xml)
-    model = mujoco.MjModel.from_xml_path(str(xml))
+    model = load_terrain_model(xml, args.terrain)
     data = mujoco.MjData(model)
     # Preserve initialization order of run_common.py (BAM armature before home).
     actuator = ActuatorInterface(model, data, JOINT_NAMES)
@@ -190,7 +196,7 @@ def main(argv=None):
     reason = "Completed"
     last_phase = -1
 
-    print(f"Model: {xml}")
+    print(f"Model: {xml} | Terrain: {args.terrain} | Swing height: {args.swing_height_mm:g} mm")
     print(f"Control dt={dt:g} s | physics dt={physics_dt:g} s | {nsub} substeps")
     print("Causal preview: each target is revealed at its issue time; no future target leakage.")
     print("Zero velocity does not disable the gait scheduler.")
@@ -200,7 +206,9 @@ def main(argv=None):
         print(f"{start:5.1f}-{stop:5.1f} s | target={target:+.3f} m/s | ramp={ramps[i]:.2f} s | {label}")
 
     visualizer = support_reader = None
-    if args.zmp and not args.no_gui:
+    if args.terrain == "rough" and args.zmp:
+        print("ZMP/support overlay disabled on Random Grid.")
+    if args.terrain == "flat" and args.zmp and not args.no_gui:
         from .walk_visualizer import WalkVisualizer
         from .walk_plotter import WalkPlotter
         visualizer = WalkVisualizer(zmp_enabled=True)
@@ -279,6 +287,9 @@ def main(argv=None):
                 recent = samples[-max(1, round(1.0/dt)):]
                 mean_vx = np.mean([row[2] for row in recent])
                 print(f"t={completed:5.2f} s | ref={vx_ref:+.3f} | mean vx (1 s)={mean_vx:+.3f} m/s | tilt={tilt:.1f} deg", flush=True)
+            if args.terrain == "rough" and out_of_terrain_patch(data.xpos[base_id, :2]):
+                reason = f"Finite terrain patch edge reached at t={completed:.3f} s"
+                break
             # Same fall threshold as the existing adaptive smoke test; never reset.
             if tilt > 60.0:
                 reason = f"Fall/tilt > 60 deg at t={completed:.3f} s"

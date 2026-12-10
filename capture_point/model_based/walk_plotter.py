@@ -85,7 +85,7 @@ class WalkPlotData:
 
 class WalkPlotter:
     def __init__(self, controller: Any, env_index: int = 0,
-                 case_name: str | None = None):
+                 case_name: str | None = None, *, planar_diagnostics: bool = True):
         if not controller.initialized:
             raise ValueError("Call controller.reset() before WalkPlotter().")
         if not 0 <= env_index < controller.n:
@@ -122,14 +122,16 @@ class WalkPlotter:
 
         # Names match the V6 scene and robot XML.
         # The contact calculation is for the current horizontal floor model.
-        self.floor_geom_id = int(model.geom("floor").id)
+        self.planar_diagnostics = bool(planar_diagnostics)
+        self.floor_geom_id = int(model.geom("floor").id) if self.planar_diagnostics else -1
         foot_ids = tuple(
             int(model.geom(name).id)
             for name in ("left_foot_collision", "right_foot_collision")
         )
         self.foot_geom_ids = frozenset(foot_ids)
         self.foot_geom_to_index = {gid: i for i, gid in enumerate(foot_ids)}
-        if self.floor_geom_id < 0 or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2:
+        if ((self.planar_diagnostics and self.floor_geom_id < 0)
+                or min(self.foot_geom_ids) < 0 or len(self.foot_geom_ids) != 2):
             raise ValueError("Expected floor and two named foot collision geoms")
         self.zmp_min_normal_force = 0.05  # N; ignore near-zero denominator
         # Actual cone uses contact.friction from the solver.
@@ -442,18 +444,35 @@ class WalkPlotter:
         dcm_plan = com_plan[:2] + vel_plan / self.omega
         dcm_actual = com_actual[:2] + vel_actual / self.omega
 
-        # P and W axes are parallel in the current controller. Apply exactly
-        # the same horizontal translation used to anchor the actual CoM.
-        (zmp_world, ground_fz, zmp_valid, foot_forces,
-         friction_limit, local_ratio, slip_speed,
-         foot_moments_own, foot_sites_world) = self._measure_contact_world(
-             d, friction_diagnostics=True, moment_diagnostics=True)
-        anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
-        zmp_actual = zmp_world + anchor_xy
-        # Read site rotation at the SAME solver evaluation as the wrench.
-        # No mj_forward or extra contact-force loop; no controller changes.
-        support_active, support_polygon, support_count, support_zmp, support_margin = (
-            self._support_from_wrench(d, foot_forces, foot_moments_own, foot_sites_world))
+        if self.planar_diagnostics:
+            # P and W axes are parallel in the current controller. Apply exactly
+            # the same horizontal translation used to anchor the actual CoM.
+            (zmp_world, ground_fz, zmp_valid, foot_forces,
+             friction_limit, local_ratio, slip_speed,
+             foot_moments_own, foot_sites_world) = self._measure_contact_world(
+                 d, friction_diagnostics=True, moment_diagnostics=True)
+            anchor_xy = com_actual[:2] - self._float_array(gt.com_pos[i, :2])
+            zmp_actual = zmp_world + anchor_xy
+            # Read site rotation at the SAME solver evaluation as the wrench.
+            # No mj_forward or extra contact-force loop; no controller changes.
+            support_active, support_polygon, support_count, support_zmp, support_margin = (
+                self._support_from_wrench(d, foot_forces, foot_moments_own, foot_sites_world))
+        else:
+            # Undefined, not zero measured force, when planar diagnostics are disabled.
+            zmp_world = np.full(2, np.nan)
+            zmp_actual = np.full(2, np.nan)
+            ground_fz = np.nan
+            zmp_valid = False
+            foot_forces = np.full((2, 3), np.nan)
+            friction_limit = np.full(2, np.nan)
+            local_ratio = np.full(2, np.nan)
+            slip_speed = np.full(2, np.nan)
+            foot_moments_own = np.full((2, 3), np.nan)
+            support_active = np.zeros(2, dtype=bool)
+            support_polygon = np.full((8, 2), np.nan)
+            support_count = 0
+            support_zmp = np.full(2, np.nan)
+            support_margin = np.nan
 
         sample = {
             "time": float(d.time),
@@ -496,6 +515,11 @@ class WalkPlotter:
             "cp_adjust_allowed": bool(output.cp_adjust_allowed[i].item()),
         }
         for key, value in sample.items():
+            if not self.planar_diagnostics and key in (
+                "ground_normal_force", "contact_forces_actual", "total_force_actual",
+                "contact_moments_actual", "friction_limit_actual",
+            ):
+                continue  # explicitly unavailable, NaN placeholders
             if key in ("zmp_actual", "zmp_actual_world") and not zmp_valid:
                 continue  # deliberately undefined without sufficient support force
             if key in ("contact_friction_ratio_max", "contact_slip_speed_max",
@@ -616,82 +640,85 @@ class WalkPlotter:
                 ax.set_xlabel("")
         fig4.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Combined ZMP time histories, support polygon and signed margin.
-        from matplotlib.cm import ScalarMappable
-        from matplotlib.colors import Normalize, LinearSegmentedColormap
+        if self.planar_diagnostics:
+            # Combined ZMP time histories, support polygon and signed margin.
+            from matplotlib.cm import ScalarMappable
+            from matplotlib.colors import Normalize, LinearSegmentedColormap
 
-        fig5 = plt.figure(figsize=(14.0, 9.5), layout="constrained",
-                          num="ZMP / support polygon / margin")
-        gs5 = fig5.add_gridspec(2, 2, height_ratios=[1.0, 1.05])
-        ax5x = fig5.add_subplot(gs5[0, 0])
-        ax5y = fig5.add_subplot(gs5[0, 1], sharex=ax5x)
-        ax5xy = fig5.add_subplot(gs5[1, 0])
-        ax5m = fig5.add_subplot(gs5[1, 1], sharex=ax5x)
-        fig5.suptitle(f"{self.case_name} | ZMP: MPC / actual / support polygon / margin",
-                      fontweight="bold")
+            fig5 = plt.figure(figsize=(14.0, 9.5), layout="constrained",
+                              num="ZMP / support polygon / margin")
+            gs5 = fig5.add_gridspec(2, 2, height_ratios=[1.0, 1.05])
+            ax5x = fig5.add_subplot(gs5[0, 0])
+            ax5y = fig5.add_subplot(gs5[0, 1], sharex=ax5x)
+            ax5xy = fig5.add_subplot(gs5[1, 0])
+            ax5m = fig5.add_subplot(gs5[1, 1], sharex=ax5x)
+            fig5.suptitle(f"{self.case_name} | ZMP: MPC / actual / support polygon / margin",
+                          fontweight="bold")
 
-        # Time histories of ZMP x and y.
-        for ax, j, name in ((ax5x, 0, "x"), (ax5y, 1, "y")):
-            self._plot_pair(ax, t, a.zmp_plan[:, j], a.zmp_actual[:, j],
-                            f"ZMP {name.upper()} (planning frame)", f"ZMP {name.upper()} (m)",
-                            f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
+            # Time histories of ZMP x and y.
+            for ax, j, name in ((ax5x, 0, "x"), (ax5y, 1, "y")):
+                self._plot_pair(ax, t, a.zmp_plan[:, j], a.zmp_actual[:, j],
+                                f"ZMP {name.upper()} (planning frame)", f"ZMP {name.upper()} (m)",
+                                f"ZMP_{name}_MPC", f"ZMP_{name}_actual")
 
-        # World-XY support polygon and actual ZMP trajectory.
-        valid_polys = np.flatnonzero(a.support_vertex_count >= 3)
-        last_poly = int(valid_polys[-1]) if valid_polys.size else -1
-        history, history_times = [], []
-        last_draw_time = -np.inf
-        last_contact = None
-        # Iterate even over no-support ticks so the return of contact is drawn.
-        for k in range(len(t)):
-            mode = tuple(a.support_contact_actual[k])
-            changed = mode != last_contact
-            last_contact = mode
-            if a.support_vertex_count[k] < 3 or k == last_poly:
-                continue
-            if t[k] - last_draw_time < SUPPORT_OUTLINE_INTERVAL_S - 1e-9 and not changed:
-                continue
-            v = a.support_polygon_xy[k, :a.support_vertex_count[k]]
-            history.append(np.vstack((v, v[0])))
-            history_times.append(t[k])
-            last_draw_time = t[k]
-        if history:
-            # Draw each exterior hull as its own solid, closed Line2D.
-            cmap = LinearSegmentedColormap.from_list(
-                "support_history", plt.get_cmap("viridis")(np.linspace(0.05, 0.75, 256)))
-            norm = Normalize(vmin=t[0], vmax=max(t[-1], t[0] + 1e-9))
-            for j, (closed, tk) in enumerate(zip(history, history_times)):
-                ax5xy.plot(closed[:, 0], closed[:, 1], linestyle="-",
-                          color=cmap(norm(tk)), linewidth=1.35, alpha=0.95,
-                          zorder=2, label="Support history" if j == 0 else "_nolegend_")
-            sm = ScalarMappable(norm=norm, cmap=cmap)
-            sm.set_array(np.asarray(history_times))
-            fig5.colorbar(sm, ax=ax5xy, label="Time (s)")
-        if last_poly >= 0:
-            v = a.support_polygon_xy[last_poly, :a.support_vertex_count[last_poly]]
-            closed = np.vstack((v, v[0]))
-            ax5xy.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.2,
-                      linestyle="-", zorder=3, label="Last valid support boundary")
-        xy = a.zmp_support_world
-        ax5xy.plot(xy[:, 0], xy[:, 1], color="tab:red", linewidth=1.4, zorder=4, label="ZMP")
-        valid_zmp = np.flatnonzero(np.isfinite(xy).all(axis=1))
-        if valid_zmp.size:
-            k = valid_zmp[-1]
-            ax5xy.plot(*xy[k], "o", color="tab:red", markersize=5, zorder=5, label="Last valid ZMP")
-        ax5xy.autoscale_view()
-        ax5xy.set(xlabel="World X (m)", ylabel="World Y (m)")
-        ax5xy.set_aspect("equal", adjustable="box")
-        ax5xy.grid(True, alpha=0.3)
-        ax5xy.set_title("World-XY support polygon and ZMP (active feet)", fontsize=11)
-        ax5xy.legend(loc="upper center", bbox_to_anchor=(0.5, -0.48), ncol=2, fontsize=8)
+            # World-XY support polygon and actual ZMP trajectory.
+            valid_polys = np.flatnonzero(a.support_vertex_count >= 3)
+            last_poly = int(valid_polys[-1]) if valid_polys.size else -1
+            history, history_times = [], []
+            last_draw_time = -np.inf
+            last_contact = None
+            # Iterate even over no-support ticks so the return of contact is drawn.
+            for k in range(len(t)):
+                mode = tuple(a.support_contact_actual[k])
+                changed = mode != last_contact
+                last_contact = mode
+                if a.support_vertex_count[k] < 3 or k == last_poly:
+                    continue
+                if t[k] - last_draw_time < SUPPORT_OUTLINE_INTERVAL_S - 1e-9 and not changed:
+                    continue
+                v = a.support_polygon_xy[k, :a.support_vertex_count[k]]
+                history.append(np.vstack((v, v[0])))
+                history_times.append(t[k])
+                last_draw_time = t[k]
+            if history:
+                # Draw each exterior hull as its own solid, closed Line2D.
+                cmap = LinearSegmentedColormap.from_list(
+                    "support_history", plt.get_cmap("viridis")(np.linspace(0.05, 0.75, 256)))
+                norm = Normalize(vmin=t[0], vmax=max(t[-1], t[0] + 1e-9))
+                for j, (closed, tk) in enumerate(zip(history, history_times)):
+                    ax5xy.plot(closed[:, 0], closed[:, 1], linestyle="-",
+                              color=cmap(norm(tk)), linewidth=1.35, alpha=0.95,
+                              zorder=2, label="Support history" if j == 0 else "_nolegend_")
+                sm = ScalarMappable(norm=norm, cmap=cmap)
+                sm.set_array(np.asarray(history_times))
+                fig5.colorbar(sm, ax=ax5xy, label="Time (s)")
+            if last_poly >= 0:
+                v = a.support_polygon_xy[last_poly, :a.support_vertex_count[last_poly]]
+                closed = np.vstack((v, v[0]))
+                ax5xy.plot(closed[:, 0], closed[:, 1], color="tab:blue", linewidth=2.2,
+                          linestyle="-", zorder=3, label="Last valid support boundary")
+            xy = a.zmp_support_world
+            ax5xy.plot(xy[:, 0], xy[:, 1], color="tab:red", linewidth=1.4, zorder=4, label="ZMP")
+            valid_zmp = np.flatnonzero(np.isfinite(xy).all(axis=1))
+            if valid_zmp.size:
+                k = valid_zmp[-1]
+                ax5xy.plot(*xy[k], "o", color="tab:red", markersize=5, zorder=5, label="Last valid ZMP")
+            ax5xy.autoscale_view()
+            ax5xy.set(xlabel="World X (m)", ylabel="World Y (m)")
+            ax5xy.set_aspect("equal", adjustable="box")
+            ax5xy.grid(True, alpha=0.3)
+            ax5xy.set_title("World-XY support polygon and ZMP (active feet)", fontsize=11)
+            ax5xy.legend(loc="upper center", bbox_to_anchor=(0.5, -0.48), ncol=2, fontsize=8)
 
-        # Signed Euclidean distance to the same exterior hull.
-        ax5m.axhline(0., color="black", linestyle="--", linewidth=1, label="Boundary")
-        ax5m.plot(t, 1000*a.zmp_support_margin, color="tab:red", linewidth=1.2,
-                  label="ZMP margin")
-        self._style_axis(ax5m, "Signed ZMP stability margin", "ZMP margin (mm)")
-        ax5m.set_xlabel("Time (s)")
-        ax5m.legend(loc="best", fontsize=9)
+            # Signed Euclidean distance to the same exterior hull.
+            ax5m.axhline(0., color="black", linestyle="--", linewidth=1, label="Boundary")
+            ax5m.plot(t, 1000*a.zmp_support_margin, color="tab:red", linewidth=1.2,
+                      label="ZMP margin")
+            self._style_axis(ax5m, "Signed ZMP stability margin", "ZMP margin (mm)")
+            ax5m.set_xlabel("Time (s)")
+            ax5m.legend(loc="best", fontsize=9)
+        else:
+            fig5 = None
 
         # Actual CP pipeline at t[k]. Use mm; held ticks are marked.
         fig6, axes6 = plt.subplots(2, 2, figsize=(14, 8), sharex=True,
@@ -742,74 +769,78 @@ class WalkPlotter:
                 ax.set_xlabel("")
         fig7.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        # Measured GRF: left, right and total in world axes.
-        fig8, axes8 = plt.subplots(3, 3, figsize=(15, 10), sharex=True,
-                                  sharey="row", constrained_layout=False)
-        fig8.suptitle(f"{self.case_name} | Measured ground reaction forces",
-                      fontweight="bold")
-        actual = np.concatenate((a.contact_forces_actual,
-                                 a.total_force_actual[:, None, :]), axis=1)
-        for j, component in enumerate("xyz"):
-            for k, foot in enumerate(("Left foot", "Right foot", "Total force")):
-                ax = axes8[j, k]
-                ax.plot(t, actual[:, k, j], color="tab:orange", linewidth=1.2,
-                        label="Actual")
-                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
-                self._style_axis(ax, f"{foot} | f_{component}", f"f_{component} (N)")
-                if j != 2:
-                    ax.set_xlabel("")
-        fig8.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+        if self.planar_diagnostics:
+            # Measured GRF: left, right and total in world axes.
+            fig8, axes8 = plt.subplots(3, 3, figsize=(15, 10), sharex=True,
+                                      sharey="row", constrained_layout=False)
+            fig8.suptitle(f"{self.case_name} | Measured ground reaction forces",
+                          fontweight="bold")
+            actual = np.concatenate((a.contact_forces_actual,
+                                     a.total_force_actual[:, None, :]), axis=1)
+            for j, component in enumerate("xyz"):
+                for k, foot in enumerate(("Left foot", "Right foot", "Total force")):
+                    ax = axes8[j, k]
+                    ax.plot(t, actual[:, k, j], color="tab:orange", linewidth=1.2,
+                            label="Actual")
+                    ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+                    self._style_axis(ax, f"{foot} | f_{component}", f"f_{component} (N)")
+                    if j != 2:
+                        ax.set_xlabel("")
+            fig8.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
 
-        # Measured friction capacity, local cone utilization and slip speed.
-        fig9, axes9 = plt.subplots(3, 2, figsize=(14, 9), sharex=True,
-                                  sharey="row", constrained_layout=False)
-        fig9.suptitle(f"{self.case_name} | Friction cone and contact slip diagnostics",
-                      fontweight="bold")
-        ft_actual = np.linalg.norm(a.contact_forces_actual[..., :2], axis=-1)
-        bound = a.friction_limit_actual
-        for k, foot in enumerate(("Left foot", "Right foot")):
-            ax = axes9[0, k]
-            ax.plot(t, ft_actual[:, k], color="tab:orange", linewidth=1.3,
-                    label="Tangential resultant")
-            ax.plot(t, bound[:, k], color="black", linestyle="--",
-                    linewidth=1.2, label="Friction limit")
-            ax.fill_between(t, bound[:, k], ft_actual[:, k],
-                            where=ft_actual[:, k] > bound[:, k] + 1e-6,
-                            color="tab:red", alpha=0.25, label="Above limit")
-            self._style_axis(ax, f"{foot} | Actual friction cone", "Force (N)")
-            ax.set_xlabel("")
-            ax = axes9[1, k]
-            ax.plot(t, a.contact_friction_ratio_max[:, k], color="tab:purple",
-                    linewidth=1.2, label="Max loaded point ratio")
-            ax.axhline(1.0, color="black", linestyle="--", linewidth=1.0,
-                       label="Cone boundary")
-            self._style_axis(ax, f"{foot} | Local cone utilization", "Ratio (-)")
-            ax.set_xlabel("")
-            ax = axes9[2, k]
-            ax.plot(t, a.contact_slip_speed_max[:, k], color="tab:green",
-                    linewidth=1.2, label="Max loaded point speed")
-            ax.axhline(self.slip_speed_reference, color="black", linestyle="--",
-                       linewidth=1.0, label="Reference (not a slip guarantee)")
-            self._style_axis(ax, f"{foot} | Relative tangential velocity", "Speed (m/s)")
-        fig9.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
-
-        # Measured contact moments about actual foot sites, in world axes.
-        fig10, axes10 = plt.subplots(3, 2, figsize=(13.5, 9), sharex=True,
-                                    sharey="row", constrained_layout=False)
-        fig10.suptitle(f"{self.case_name} | Measured contact moments at actual foot sites",
-                       fontweight="bold")
-        for j, component in enumerate("xyz"):
+            # Measured friction capacity, local cone utilization and slip speed.
+            fig9, axes9 = plt.subplots(3, 2, figsize=(14, 9), sharex=True,
+                                      sharey="row", constrained_layout=False)
+            fig9.suptitle(f"{self.case_name} | Friction cone and contact slip diagnostics",
+                          fontweight="bold")
+            ft_actual = np.linalg.norm(a.contact_forces_actual[..., :2], axis=-1)
+            bound = a.friction_limit_actual
             for k, foot in enumerate(("Left foot", "Right foot")):
-                ax = axes10[j, k]
-                ax.plot(t, a.contact_moments_actual[:, k, j], color="tab:orange",
-                        linewidth=1.2, label="Actual")
-                ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
-                self._style_axis(ax, f"{foot} | M_{component}", f"M_{component} (N·m)")
-                if j != 2:
-                    ax.set_xlabel("")
-        fig10.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+                ax = axes9[0, k]
+                ax.plot(t, ft_actual[:, k], color="tab:orange", linewidth=1.3,
+                        label="Tangential resultant")
+                ax.plot(t, bound[:, k], color="black", linestyle="--",
+                        linewidth=1.2, label="Friction limit")
+                ax.fill_between(t, bound[:, k], ft_actual[:, k],
+                                where=ft_actual[:, k] > bound[:, k] + 1e-6,
+                                color="tab:red", alpha=0.25, label="Above limit")
+                self._style_axis(ax, f"{foot} | Actual friction cone", "Force (N)")
+                ax.set_xlabel("")
+                ax = axes9[1, k]
+                ax.plot(t, a.contact_friction_ratio_max[:, k], color="tab:purple",
+                        linewidth=1.2, label="Max loaded point ratio")
+                ax.axhline(1.0, color="black", linestyle="--", linewidth=1.0,
+                           label="Cone boundary")
+                self._style_axis(ax, f"{foot} | Local cone utilization", "Ratio (-)")
+                ax.set_xlabel("")
+                ax = axes9[2, k]
+                ax.plot(t, a.contact_slip_speed_max[:, k], color="tab:green",
+                        linewidth=1.2, label="Max loaded point speed")
+                ax.axhline(self.slip_speed_reference, color="black", linestyle="--",
+                           linewidth=1.0, label="Reference (not a slip guarantee)")
+                self._style_axis(ax, f"{foot} | Relative tangential velocity", "Speed (m/s)")
+            fig9.tight_layout(rect=(0, 0, 1, 0.95), h_pad=1.2)
 
-        self.figures = [fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10]
+            # Measured contact moments about actual foot sites, in world axes.
+            fig10, axes10 = plt.subplots(3, 2, figsize=(13.5, 9), sharex=True,
+                                        sharey="row", constrained_layout=False)
+            fig10.suptitle(f"{self.case_name} | Measured contact moments at actual foot sites",
+                           fontweight="bold")
+            for j, component in enumerate("xyz"):
+                for k, foot in enumerate(("Left foot", "Right foot")):
+                    ax = axes10[j, k]
+                    ax.plot(t, a.contact_moments_actual[:, k, j], color="tab:orange",
+                            linewidth=1.2, label="Actual")
+                    ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+                    self._style_axis(ax, f"{foot} | M_{component}", f"M_{component} (N·m)")
+                    if j != 2:
+                        ax.set_xlabel("")
+            fig10.tight_layout(rect=(0, 0, 1, 0.93), h_pad=1.2)
+        else:
+            fig8 = fig9 = fig10 = None
+
+        self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10)
+                        if fig is not None]
         return self.figures
 
     def show(self, block: bool = True):

@@ -18,6 +18,7 @@ import torch
 from .actuator_interface import ActuatorInterface
 from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
 from .walk_plotter import WalkPlotter
+from .terrain_cfg import TERRAIN_MODES, load_terrain_model, out_of_terrain_patch
 from .walk_visualizer import WalkVisualizer
 from .velocity_preview import VelocityPreview, adaptive_ramp_duration
 
@@ -561,6 +562,10 @@ def parse_args(
         help="Duong dan toi MJCF scene",
     )
 
+    parser.add_argument("--terrain", choices=TERRAIN_MODES, default="flat")
+    parser.add_argument("--swing-height-mm", type=float, default=10.0,
+                        help="Fixed swing height [mm]")
+
     camera = (
         parser.add_mutually_exclusive_group()
     )
@@ -622,6 +627,8 @@ def parse_args(
     )
 
     args = parser.parse_args(argv)
+    if not math.isfinite(args.swing_height_mm) or args.swing_height_mm <= 0:
+        parser.error("--swing-height-mm must be positive and finite")
 
     if not all(
 
@@ -679,7 +686,7 @@ def run(
 
     args = parse_args(argv)
 
-    config = WalkConfig()
+    config = WalkConfig(swing_height=args.swing_height_mm / 1000.0)
 
     try:
 
@@ -702,9 +709,7 @@ def run(
         args.xml
     )
 
-    model = mujoco.MjModel.from_xml_path(
-        str(xml)
-    )
+    model = load_terrain_model(xml, args.terrain)
 
     data = mujoco.MjData(model)
 
@@ -755,6 +760,7 @@ def run(
         else WalkPlotter(
             controller,
             case_name=CASE_NAME,
+            planar_diagnostics=args.terrain == 'flat',
         )
     )
 
@@ -765,7 +771,7 @@ def run(
         if args.no_gui
 
         else WalkVisualizer(
-            zmp_enabled=not args.no_zmp_visual,
+            zmp_enabled=(args.terrain == 'flat' and not args.no_zmp_visual),
         )
     )
 
@@ -849,6 +855,9 @@ def run(
     )
 
     print(f"MJCF: {xml}")
+    print(f"Terrain: {args.terrain} | Swing height: {args.swing_height_mm:g} mm")
+    if args.terrain == "rough":
+        print("Planar ZMP/support/wrench diagnostics disabled; LIPM-MPC unchanged.")
 
     print(
         f"vx={args.vx:.3f} m/s, "
@@ -995,6 +1004,10 @@ def run(
                     "truoc khi het mo phong."
                 )
 
+                break
+
+            if args.terrain == "rough" and out_of_terrain_patch(data.xpos[base_id, :2]):
+                print("Stopped: finite Random Grid patch edge reached.")
                 break
 
             wall_start = time.perf_counter()
