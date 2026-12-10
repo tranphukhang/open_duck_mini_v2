@@ -90,12 +90,12 @@ VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
 
 # Independently resample the target velocity of each
-# environment every 3-5 seconds within an episode.
+# environment every 5-7 seconds within an episode.
 #
 # SmoothVelocityCommand interpolates from the current
 # reference velocity to the newly sampled target.
 
-COMMAND_RESAMPLING_TIME_RANGE = (3.0, 5.0)
+COMMAND_RESAMPLING_TIME_RANGE = (5.0, 7.0)
 
 
 # ==========================================================
