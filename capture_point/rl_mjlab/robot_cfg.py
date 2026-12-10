@@ -1,10 +1,11 @@
-
 from pathlib import Path
 
 import mujoco
 
 from .bam_actuator import HomeBamActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
+
+from ..actuator_cfg import ANKLE_JOINT_NAMES, KP_FW_MAIN, KP_FW_ANKLE
 
 
 # ============================================================
@@ -40,6 +41,8 @@ JOINT_NAMES = (
     "R_knee",
     "R_ankle",
 )
+
+MAIN_JOINT_NAMES = tuple(name for name in JOINT_NAMES if name not in ANKLE_JOINT_NAMES)
 
 FOOT_GEOM_NAMES = (
     "left_foot_collision",
@@ -103,10 +106,18 @@ ROBOT_ARTICULATION = EntityArticulationInfoCfg(
         HomeBamActuatorCfg(
             motor_name=BAM_MOTOR_NAME,
             model=BAM_MODEL_NAME,
-            target_names_expr=JOINT_NAMES,
-
+            target_names_expr=MAIN_JOINT_NAMES,
+            kp_fw=KP_FW_MAIN,
             torque_limit=BAM_TORQUE_LIMIT,
-
+            delay_min_lag=COMMAND_DELAY_STEPS,
+            delay_max_lag=COMMAND_DELAY_STEPS,
+        ),
+        HomeBamActuatorCfg(
+            motor_name=BAM_MOTOR_NAME,
+            model=BAM_MODEL_NAME,
+            target_names_expr=ANKLE_JOINT_NAMES,
+            kp_fw=KP_FW_ANKLE,
+            torque_limit=BAM_TORQUE_LIMIT,
             delay_min_lag=COMMAND_DELAY_STEPS,
             delay_max_lag=COMMAND_DELAY_STEPS,
         ),
@@ -148,7 +159,7 @@ HOME_KEYFRAME = EntityCfg.InitialStateCfg(
 # ============================================================
 
 def get_robot_cfg() -> EntityCfg:
-    """Return the Open Duck Mini V6 configuration with BAM M5."""
+    """Return the Open Duck Mini V6 configuration with grouped BAM M5."""
 
     return EntityCfg(
         spec_fn=get_spec,
