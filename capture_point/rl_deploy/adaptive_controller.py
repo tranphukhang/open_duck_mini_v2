@@ -1,3 +1,4 @@
+# Stage 9 velocity preview integration
 
 """Single-robot ONNX + WalkController bridge, independent of MJLab.
 
@@ -24,6 +25,8 @@ from .policy import (
 
 from .observations import ObservationBuilder
 from .adaptive_action import AdaptiveActionMapper
+
+from ..model_based.velocity_preview import VelocityPreview
 
 from ..model_based.walk_controller import (
     WalkConfig,
@@ -185,7 +188,65 @@ class AdaptiveController:
         self.initialized = True
 
     @torch.no_grad()
+    def _resolve_velocity_preview(self, command):
+        """Accept a legacy scalar vx or a known single-robot X-only profile."""
+        lo, hi = self.policy.metadata["control"]["vx_range_m_s"]
+        tol = 1e-7
+
+        if isinstance(command, VelocityPreview):
+            preview = command
+            if (
+                preview.num_envs != 1
+                or preview.base.device.type != "cpu"
+                or preview.base.dtype != torch.float32
+                or preview.delta.shape[1] < 1
+            ):
+                raise ValueError("Expected a single CPU float32 VelocityPreview")
+
+            if not all(bool(torch.isfinite(x).all()) for x in (
+                preview.base, preview.delta, preview.start, preview.duration,
+            )) or bool((preview.duration < 0).any()):
+                raise ValueError("Velocity preview must be finite with nonnegative durations")
+
+            # The Actor was trained with X-only commands. Do not silently
+            # introduce lateral commands into the model-based planner.
+            if bool((preview.base[:, 1] != 0).any()) or bool(
+                (preview.delta[..., 1] != 0).any()
+            ):
+                raise ValueError("Deployment only supports X-axis velocity commands")
+
+            # For the supported non-overlapping quintic ramps, the velocity
+            # stays between consecutive plateau values (including the base).
+            # Check the entire known profile, not merely its current sample.
+            order = torch.argsort(preview.start[0], stable=True)
+            starts = preview.start[0, order].double()
+            durations = preview.duration[0, order].double()
+            if bool((starts[1:] < starts[:-1] + durations[:-1] - 1e-6).any()):
+                raise ValueError("Deployment requires non-overlapping velocity ramps")
+            base = preview.base[0, 0].double().reshape(1)
+            levels = torch.cat((base, base + torch.cumsum(
+                preview.delta[0, order, 0].double(), dim=0,
+            )))
+            if bool(((levels < lo - tol) | (levels > hi + tol)).any()):
+                raise ValueError(f"Preview velocity must remain in [{lo}, {hi}] m/s")
+
+            vx = float(preview.velocity_at(0.0)[0, 0].item())
+        else:
+            vx = float(command)
+            if not math.isfinite(vx) or not lo - tol <= vx <= hi + tol:
+                raise ValueError(f"vx must be in [{lo}, {hi}] m/s.")
+            preview = VelocityPreview.constant(torch.tensor(
+                [[vx, 0.0]], dtype=torch.float32, device="cpu",
+            ))
+            vx = float(preview.velocity_at(0.0)[0, 0].item())
+
+        if not math.isfinite(vx) or not lo - tol <= vx <= hi + tol:
+            raise ValueError(f"vx must be in [{lo}, {hi}] m/s.")
+        return preview, vx
+
+    @torch.no_grad()
     def step(self, data, vx):
+        """Consume one tick using a scalar vx or VelocityPreview."""
 
         if not self.initialized:
 
@@ -194,20 +255,7 @@ class AdaptiveController:
                 "resetting physics/BAM."
             )
 
-        vx = float(vx)
-
-        lo, hi = self.policy.metadata[
-            "control"
-        ]["vx_range_m_s"]
-
-        if (
-            not math.isfinite(vx)
-            or not lo - 1e-7 <= vx <= hi + 1e-7
-        ):
-
-            raise ValueError(
-                f"vx must be in [{lo}, {hi}] m/s."
-            )
+        preview, vx = self._resolve_velocity_preview(vx)
 
         # --------------------------------------------------
         # 1. Refresh current MuJoCo state
@@ -237,7 +285,7 @@ class AdaptiveController:
 
         self.controller.prepare_from_state(
             state,
-            [vx, 0.0],
+            preview,
         )
 
         try:
@@ -335,7 +383,8 @@ def main():
     from ..model_based.run_common import (
         initialize_simulation,
         adaptive_ramp_duration,
-        smoothstep5,
+        runner_command_time,
+        build_velocity_preview,
     )
 
     root = Path(__file__).resolve().parents[2]
@@ -529,12 +578,12 @@ def main():
 
     for k in range(n):
 
-        vx = args.vx * (
-            smoothstep5(
-                k * adaptive.dt / ramp
-            )
-            if ramp > 0
-            else 1.0
+        t = runner_command_time(
+            adaptive.controller.scheduler, float(data.time) - t0,
+        )
+        # No ramp-down: the command holds even beyond this short test.
+        preview = build_velocity_preview(
+            t, args.vx, 0.0, max(args.duration, ramp), ramp, 0.0,
         )
 
         # Store previous action and applied height
@@ -559,7 +608,7 @@ def main():
 
         out = adaptive.step(
             data,
-            vx,
+            preview,
         )
 
         # --------------------------------------------------
@@ -576,6 +625,11 @@ def main():
                 f"{adaptive.last_observation.shape}"
             )
 
+        np.testing.assert_allclose(
+            adaptive.last_observation[:, 2:3],
+            preview.velocity_at(0.0)[:, :1].numpy(),
+            atol=1e-7, rtol=0,
+        )
         np.testing.assert_allclose(
             adaptive.last_observation[:, 20:23],
             previous,

@@ -1,3 +1,4 @@
+# Stage 9 velocity preview integration
 
 """Standalone ONNX adaptive walking on MuJoCo CPU (no MJLab).
 
@@ -31,7 +32,8 @@ from ..model_based.run_common import (
     find_mjcf,
     initialize_simulation,
     resolve_ramp_durations,
-    velocity_reference,
+    runner_command_time,
+    build_velocity_preview,
     KeyboardPush,
     PUSH_FORCE,
     PUSH_DURATION,
@@ -661,26 +663,20 @@ def run(argv=None):
 
                 start = time.perf_counter()
 
-                t = float(data.time) - t0
-
-                # --------------------------------------
-                # 1. Reference velocity
-                # --------------------------------------
-
-                cmd = velocity_reference(
-
-                    t,
-
-                    args.vx,
-
-                    0.0,
-
-                    args.duration,
-
-                    ramp_up,
-
-                    ramp_down,
+                t = runner_command_time(
+                    controller.scheduler, float(data.time) - t0,
                 )
+
+                # --------------------------------------
+                # 1. Reference velocity and preview
+                # --------------------------------------
+
+                preview = build_velocity_preview(
+                    t, args.vx, 0.0, args.duration,
+                    ramp_up, ramp_down, device=controller.device,
+                )
+                # Instantaneous command retained for logs and plots.
+                cmd = preview.velocity_at(0.0)[0].detach().cpu().tolist()
 
                 # --------------------------------------
                 # 2. Adaptive model-based controller
@@ -688,7 +684,7 @@ def run(argv=None):
 
                 out = adaptive.step(
                     data,
-                    cmd[0],
+                    preview,
                 )
 
                 req = (
