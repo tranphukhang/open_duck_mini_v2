@@ -11,6 +11,7 @@ from mjlab.envs import (
 )
 
 from ..model_based.walk_controller import WalkConfig
+from ..model_based.velocity_preview import VelocityPreview
 
 from .adaptive_action import (
     ACTION_DIM,
@@ -129,7 +130,7 @@ class ModelBasedEnv(ManagerBasedRlEnv):
 
         return self.command_manager.get_term(
             "twist"
-        ).vel_command_w[:, :2]
+        ).get_velocity_preview()
 
     def _check_action(self, action):
 
@@ -166,32 +167,53 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                 "Invalid Model-Based preparation state."
             )
 
-        cmd = torch.as_tensor(
-            velocity_command,
-            dtype=torch.float32,
-            device=self.device,
-        )
+        # Keep the complete known ramp for planning, but expose
+        # only its instantaneous value to existing observations/rewards.
+        if isinstance(velocity_command, VelocityPreview):
+            preview = velocity_command
+            if (
+                preview.num_envs != self.num_envs
+                or preview.base.device != self.velocity_command.device
+                or preview.base.dtype != torch.float32
+                or preview.delta.shape[1] < 1
+            ):
+                raise ValueError(
+                    "Preview must match environment batch, device and float32 dtype"
+                )
 
-        if cmd.shape == (2,):
-
-            cmd = cmd.unsqueeze(0).expand(
-                self.num_envs, -1
+            cmd = preview.velocity_at(0.0)
+            # Match the controller's per-row invalid-preview fallback.
+            # The original preview still reaches the controller so its
+            # validity flag and CPU error behavior are preserved.
+            valid = (
+                torch.isfinite(preview.base).all(dim=1)
+                & torch.isfinite(preview.delta).all(dim=(1, 2))
+                & torch.isfinite(preview.start).all(dim=1)
+                & torch.isfinite(preview.duration).all(dim=1)
+                & (preview.duration >= 0).all(dim=1)
             )
-
-        if cmd.shape != (self.num_envs, 2):
-            raise ValueError(
-                f"Invalid velocity command shape: "
-                f"{cmd.shape}"
+            cmd = torch.where(valid[:, None], cmd, 0.0)
+        else:
+            # Legacy manual command interface: (2,) or (B,2).
+            cmd = torch.as_tensor(
+                velocity_command,
+                dtype=torch.float32,
+                device=self.device,
             )
+            if cmd.shape == (2,):
+                cmd = cmd.unsqueeze(0).expand(self.num_envs, -1)
+            if cmd.shape != (self.num_envs, 2):
+                raise ValueError(
+                    f"Invalid velocity command shape: {cmd.shape}"
+                )
+            preview = VelocityPreview.constant(cmd)
+            valid = torch.isfinite(cmd).all(dim=1)
+            cmd = torch.where(valid[:, None], cmd, 0.0)
 
+        # Prepare first; a rejected CPU input leaves the public command
+        # buffer unchanged. The controller owns the preview snapshot.
+        self.model_based_manager.prepare(preview)
         self.velocity_command.copy_(cmd)
-
-        # Prepare the current Model-Based state and
-        # update the Model-Based observation buffers.
-
-        self.model_based_manager.prepare(
-            self.velocity_command
-        )
 
         self._prepared = True
 
@@ -364,7 +386,7 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         self,
         velocity_command,
     ):
-        """Legacy manual baseline with fixed Model-Based parameters."""
+        """Manual baseline: velocity tensor or preview, fixed gait parameters."""
 
         if not self.manual_commands:
             raise RuntimeError(
