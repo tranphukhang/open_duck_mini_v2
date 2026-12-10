@@ -7,6 +7,11 @@ import time
 import torch
 
 from .env import ModelBasedEnv
+from .terrain_cfg import TERRAIN_MODES, out_of_terrain_patch
+from .env_cfg import get_contact_switch_cfg, MAX_BODY_TILT_DEG
+from .observations import FOOT_CONTACT_SENSOR_NAME
+from .robot_cfg import FOOT_GEOM_NAMES
+from .adaptive_action import SWING_HEIGHT_MIN, SWING_HEIGHT_MAX
 
 from .env_cfg import (
     get_env_cfg,
@@ -66,6 +71,18 @@ def parse_args():
         default=0.0,
     )
 
+    parser.add_argument(
+        "--terrain", choices=TERRAIN_MODES, default="flat",
+    )
+    parser.add_argument(
+        "--swing-height-mm", type=float, default=10.0,
+        help="Fixed model-based swing amplitude in mm (5 to 20).",
+    )
+    parser.add_argument(
+        "--contact-metrics", action="store_true",
+        help="Enable foot-contact sensor for fixed-height comparison; omit for throughput tests.",
+    )
+
     return parser.parse_args()
 
 
@@ -88,12 +105,21 @@ def run(args):
     if args.duration <= 0.0:
         raise ValueError("duration must be positive.")
 
-    walk_cfg = WalkConfig()
+    swing_height = args.swing_height_mm * 1e-3
+    if not (math.isfinite(swing_height) and SWING_HEIGHT_MIN <= swing_height <= SWING_HEIGHT_MAX):
+        raise ValueError("--swing-height-mm must be between 5 and 20.")
+    walk_cfg = WalkConfig(swing_height=swing_height)
 
     env_cfg = get_env_cfg(
         num_envs=args.num_envs,
         manual_commands=True,
+        terrain_mode=args.terrain,
     )
+
+    if args.contact_metrics:
+        # Manual mode normally disables contact sensors. Enable the existing
+        # switch sensor only for the contact study, without adding rewards.
+        env_cfg.scene.sensors = (*env_cfg.scene.sensors, get_contact_switch_cfg())
 
     ramp_duration = adaptive_ramp_duration(
         args.vx,
@@ -116,6 +142,15 @@ def run(args):
     try:
 
         env.reset()
+
+        contact_sensor = None
+        if args.contact_metrics:
+            contact_sensor = env.scene[FOOT_CONTACT_SENSOR_NAME]
+            names = [name.rsplit("/", 1)[-1] for name in contact_sensor.primary_names]
+            if len(names) != 2 or set(names) != set(FOOT_GEOM_NAMES):
+                raise RuntimeError(f"Unexpected foot-contact sensor names: {names}")
+            contact_ids = torch.tensor([names.index(name) for name in FOOT_GEOM_NAMES],
+                                       dtype=torch.long, device=env.device)
 
         manager = env.model_based_manager
         controller = manager.controller
@@ -152,7 +187,11 @@ def run(args):
             global_joint_ids
         ]
 
-        floor_id = model.geom("terrain").id
+        # All generated terrain geoms belong to the static terrain body.
+        terrain_body_id = model.body("terrain").id
+        floor_ids = (model.geom_bodyid == terrain_body_id).nonzero()[0]
+        if floor_ids.size == 0:
+            raise RuntimeError("No collision geoms on terrain body.")
 
         # ----------------------------------------------------
         # 4. INITIAL STATE
@@ -165,6 +204,16 @@ def run(args):
         min_base_height = initial_state.base_pos[
             :, 2
         ].clone()
+
+        left_patch = torch.zeros(args.num_envs, dtype=torch.bool, device=env.device)
+
+        failed = torch.zeros_like(left_patch)
+        active = torch.ones_like(left_patch)
+        if args.contact_metrics:
+            swing_samples = torch.zeros(args.num_envs, dtype=torch.long, device=env.device)
+            unexpected_contact = torch.zeros_like(swing_samples)
+            support_samples = torch.zeros_like(swing_samples)
+            missing_contact = torch.zeros_like(swing_samples)
 
         max_tilt = torch.zeros(
             args.num_envs,
@@ -259,10 +308,12 @@ def run(args):
 
         print("\n===== TERRAIN CONFIGURATION =====")
 
+        print("Terrain:", args.terrain)
+        print("Terrain geom count:", floor_ids.size)
         print("Configured friction:", GROUND_FRICTION)
-        print("Compiled friction:", model.geom_friction[floor_id])
-        print("Contact dimension:", model.geom_condim[floor_id])
-        print("Priority:", model.geom_priority[floor_id])
+        print("Compiled friction values:", sorted({tuple(x) for x in model.geom_friction[floor_ids]}))
+        print("Contact dimensions:", sorted(set(model.geom_condim[floor_ids].tolist())))
+        print("Priorities:", sorted(set(model.geom_priority[floor_ids].tolist())))
 
         opt = model.opt
 
@@ -308,6 +359,8 @@ def run(args):
             output = manager.output
 
             state = manager.adapter.read_robot_state()
+            if args.terrain != "flat":
+                left_patch |= out_of_terrain_patch(env)
 
             # ------------------------------------------------
             # State validity
@@ -332,6 +385,24 @@ def run(args):
                 max_tilt,
                 tilt,
             )
+
+            # Track completion independently of the manual-mode termination manager.
+            # The benchmark deliberately does not reset environments mid-rollout.
+            failed |= (~output.valid | ~state.valid | ~torch.isfinite(tilt)
+                       | (tilt > math.radians(MAX_BODY_TILT_DEG)))
+            active &= ~(failed | left_patch)
+            if contact_sensor is not None:
+                found = contact_sensor.data.found
+                if found is None:
+                    raise RuntimeError("Foot contact sensor requires the found field.")
+                actual = found[:, contact_ids] > 0
+                expected = output.contact.bool()
+                swing_mask = (~expected) & active[:, None]
+                support_mask = expected & active[:, None]
+                swing_samples += swing_mask.sum(dim=1)
+                unexpected_contact += (swing_mask & actual).sum(dim=1)
+                support_samples += support_mask.sum(dim=1)
+                missing_contact += (support_mask & ~actual).sum(dim=1)
 
             # ------------------------------------------------
             # Joint position tracking
@@ -521,6 +592,25 @@ def run(args):
                 f"  {name:15s}: "
                 f"{torque.item():.6f}"
             )
+
+        print("Environments that reached patch boundary:", int(left_patch.sum().item()))
+        if bool(left_patch.any()):
+            print("WARNING: manual benchmark left its assigned patch; shorten duration or lower speed.")
+
+        print("Environments exceeding tilt/validity criterion:", int(failed.sum().item()))
+        print("Environments completing inside patch without failure:", int(active.sum().item()), "/", args.num_envs)
+        if contact_sensor is not None:
+            n_swing = int(swing_samples.sum().item())
+            n_support = int(support_samples.sum().item())
+            n_unexpected = int(unexpected_contact.sum().item())
+            n_missing = int(missing_contact.sum().item())
+            print("\n===== SAMPLED CONTACT METRICS (BEFORE FIRST FAILURE/BOUNDARY) =====")
+            print("Swing foot-ticks:", n_swing)
+            print("Unexpected swing contact foot-ticks:", n_unexpected)
+            print("Unexpected swing contact ratio:", n_unexpected / n_swing if n_swing else float("nan"))
+            print("Support foot-ticks:", n_support)
+            print("Missing support contact foot-ticks:", n_missing)
+            print("Missing support contact ratio:", n_missing / n_support if n_support else float("nan"))
 
         print("Invalid state count:")
         print(invalid_count)
