@@ -1,8 +1,8 @@
 """RAM-only plotting for Open Duck Mini V6 model-based walking.
 
-Called by run_common.py after each physics interval. Matplotlib is imported
+Called by run.py after each physics interval. Matplotlib is imported
 only when figures are created, after the MuJoCo viewer has closed.
-Positions: support-anchored planning coordinates, consistent with run_common.
+Positions: support-anchored planning coordinates, consistent with run.py.
 DCM: planned CoM + MPC velocity/omega; actual anchored CoM + GT velocity/omega.
 ZMP: predicted LIPM-MPC output and measured foot-ground contact wrench.
 Actual ZMP uses the same support-anchor translation as CoM. No contact or
@@ -83,6 +83,12 @@ class WalkPlotData:
     cp_limited: np.ndarray           # (T,2), after saturation, m
     cp_landing_offset: np.ndarray    # (T,2), stored landing minus nominal, m
     cp_adjust_allowed: np.ndarray    # (T,), update permission
+    requested_step_ticks: np.ndarray # (T,), requested duration at t_k
+    timing_request_present: np.ndarray # (T,), explicit request flag
+    step_ticks: np.ndarray           # (T,), applied duration at t_k
+    dsp_ticks: np.ndarray            # (T,), applied DSP at t_k
+    step_timing_update_allowed: np.ndarray # (T,), commit at t_k
+    gait_phase: np.ndarray           # (T,2), scheduler phase at t_(k+1)
 
 
 class WalkPlotter:
@@ -413,7 +419,8 @@ class WalkPlotter:
                 sample["support_polygon_xy"][:count].copy(),
                 sample["zmp_support_world"].copy())
 
-    def record(self, output: Any, data: Any, velocity_cmd: Any) -> None:
+    def record(self, output: Any, data: Any, velocity_cmd: Any, *,
+               requested_step_ticks: Any = None) -> None:
         """Record one sample after physics, using the immediately preceding output."""
         ds = list(data) if isinstance(data, (tuple, list)) else [data]
         if len(ds) != self.controller.n:
@@ -432,7 +439,7 @@ class WalkPlotter:
         if not bool(gt.valid[i].item()):
             raise FloatingPointError("Non-finite Ground Truth")
 
-        # Same reference-foot anchoring as run_common.py, at t[k+1].
+        # Same reference-foot anchoring as run.py, at t[k+1].
         # Use planned support, not measured collision/contact flags.
         feet_plan = output.feet_des[i]
         support = output.contact[i].to(dtype=feet_plan.dtype)
@@ -479,6 +486,24 @@ class WalkPlotter:
             support_zmp = np.full(2, np.nan)
             support_margin = np.nan
 
+        # WalkOutput timing is captured before scheduler.count(). The
+        # current scheduler phase is at t_(k+1), like output.contact.
+        applied_ticks = int(output.step_ticks[i].item())
+        request_present = requested_step_ticks is not None
+        if request_present:
+            requested = self._to_numpy(requested_step_ticks)
+            if requested.ndim == 0:
+                requested = requested.item()
+            elif requested.shape == (self.controller.n,):
+                requested = requested[i].item()
+            else:
+                raise ValueError("requested_step_ticks must be scalar or (B,)")
+            if not np.isfinite(requested) or int(requested) != requested or requested < 2:
+                raise ValueError("requested_step_ticks must be an integer >= 2")
+            requested = int(requested)
+        else:
+            requested = applied_ticks  # finite placeholder; hidden in plot
+
         sample = {
             "time": float(d.time),
             "com_plan": com_plan,
@@ -520,6 +545,12 @@ class WalkPlotter:
             "cp_limited": self._float_array(output.cp_limited[i]),
             "cp_landing_offset": self._float_array(output.cp_landing_offset[i]),
             "cp_adjust_allowed": bool(output.cp_adjust_allowed[i].item()),
+            "requested_step_ticks": requested,
+            "timing_request_present": request_present,
+            "step_ticks": applied_ticks,
+            "dsp_ticks": int(output.dsp_ticks[i].item()),
+            "step_timing_update_allowed": bool(output.step_timing_update_allowed[i].item()),
+            "gait_phase": self._float_array(self.controller.scheduler.gait_phase()[i]),
         }
         for key, value in sample.items():
             if not self.planar_diagnostics and key in (
@@ -871,7 +902,53 @@ class WalkPlotter:
             self._style_axis(ax, foot, "Height relative to home (mm)")
         axes11[0].set_xlabel("")
 
-        self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11)
+        # Timing fields refer to t_k. Gait phase and planned contact refer
+        # to t_(k+1), after count(); do not mix the two sample times.
+        dt = self.controller.cfg.dt
+        timing_t = a.cp_time
+        phase_t = timing_t + dt
+        timing_edges = np.r_[timing_t, phase_t[-1]]
+        def timing_step(ax, values, **kwargs):
+            ax.step(timing_edges, np.r_[values, values[-1]], where="post", **kwargs)
+
+        fig12, axes12 = plt.subplots(4, 1, figsize=(13, 10), sharex=True,
+                                     constrained_layout=True)
+        fig12.suptitle(f"{self.case_name} | Adaptive step timing", fontweight="bold")
+        ax = axes12[0]
+        if a.timing_request_present.any():
+            timing_step(ax, np.where(a.timing_request_present,
+                                     a.requested_step_ticks * dt, np.nan),
+                        linestyle="--", color="tab:orange", label="Requested")
+        timing_step(ax, a.step_ticks * dt, linewidth=1.6,
+                    color="tab:blue", label="Applied")
+        mask = a.step_timing_update_allowed.astype(bool)
+        ax.scatter(timing_t[mask], dt * a.step_ticks[mask], s=11,
+                   color="tab:green", zorder=3, label="New step / commit")
+        self._style_axis(ax, "Requested and applied duration at t_k", "Step duration (s)")
+
+        ax = axes12[1]
+        timing_step(ax, a.dsp_ticks * dt, label="DSP", color="tab:orange")
+        timing_step(ax, (a.step_ticks - a.dsp_ticks) * dt,
+                    label="SSP", color="tab:blue")
+        self._style_axis(ax, "Applied phase durations at t_k", "Duration (s)")
+
+        ax = axes12[2]
+        ax.plot(phase_t, a.gait_phase[:, 0], label="sin(phi)")
+        ax.plot(phase_t, a.gait_phase[:, 1], "--", label="cos(phi)")
+        self._style_axis(ax, "Scheduler gait phase at t_(k+1)", "Phase encoding")
+        ax.set_ylim(-1.1, 1.1)
+
+        ax = axes12[3]
+        ax.step(phase_t, a.contact[:, 0].astype(int), where="post", label="Left foot")
+        ax.step(phase_t, 2 + a.contact[:, 1].astype(int), where="post", label="Right foot")
+        self._style_axis(ax, "Planned contact at t_(k+1)", "Contact state")
+        ax.set_yticks([0, 1, 2, 3], ["L swing", "L support", "R swing", "R support"])
+        ax.set_ylim(-0.25, 3.25)
+        ax.set_xlabel("Controller time (s)")
+        for ax in axes12[:-1]:
+            ax.set_xlabel("")
+
+        self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11, fig12)
                         if fig is not None]
         return self.figures
 
