@@ -17,6 +17,7 @@ from .diagnostics import DiagnosticVecEnv
 from .adaptive_action import nominal_raw_action
 
 from .env import ModelBasedEnv, validate_policy_env
+from .terrain_cfg import TERRAIN_MODES
 
 from .env_cfg import (
     get_env_cfg,
@@ -161,7 +162,7 @@ def parse_args():
 
     parser.add_argument(
         "--terrain",
-        choices=("flat", "rough", "mixed"),
+        choices=TERRAIN_MODES,
         default="flat",
     )
 

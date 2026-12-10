@@ -13,6 +13,7 @@ from .diagnostics import DiagnosticVecEnv
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
+from .terrain_cfg import TERRAIN_MODES
 
 from .env_cfg import (
     get_env_cfg,
@@ -78,7 +79,7 @@ def parse_args():
 
     parser.add_argument(
         "--terrain",
-        choices=("flat", "rough", "mixed"),
+        choices=TERRAIN_MODES,
         default="flat",
     )
 

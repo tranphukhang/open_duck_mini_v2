@@ -21,9 +21,8 @@ from mjlab.sim import MujocoCfg, SimulationCfg
 from .terrain_cfg import (
     GROUND_FRICTION,
     get_terrain_cfg,
-    reset_robot_on_terrain,
-    out_of_terrain_patch,
 )
+from .bam_actuator import reset_robot_to_home
 
 from .robot_cfg import (
     ROBOT_NAME,
@@ -232,7 +231,7 @@ def get_scene_cfg(
 # 9. EVENT CONFIGURATION
 # ==========================================================
 
-def get_event_cfg(terrain_mode="flat"):
+def get_event_cfg():
 
     return {
         "bam_init": EventTermCfg(
@@ -241,9 +240,8 @@ def get_event_cfg(terrain_mode="flat"):
         ),
 
         "reset_scene_to_default": EventTermCfg(
-            func=reset_robot_on_terrain,
+            func=reset_robot_to_home,
             mode="reset",
-            params={"terrain_mode": terrain_mode},
         ),
     }
 
@@ -442,7 +440,7 @@ def get_reward_cfg():
 # 14. TERMINATION CONFIGURATION
 # ==========================================================
 
-def get_termination_cfg(terrain_mode="flat"):
+def get_termination_cfg():
 
     terms = {
 
@@ -473,12 +471,6 @@ def get_termination_cfg(terrain_mode="flat"):
             time_out=True,
         ),
     }
-
-    if terrain_mode != "flat":
-        terms["out_of_terrain_patch"] = TerminationTermCfg(
-            func=out_of_terrain_patch,
-            time_out=False,
-        )
 
     return terms
 
@@ -511,7 +503,7 @@ def get_env_cfg(
         is_finite_horizon=False,
         scale_rewards_by_dt=True,
 
-        events=get_event_cfg(terrain_mode),
+        events=get_event_cfg(),
 
         observations=get_observation_cfg(
             manual_commands=manual_commands,
@@ -536,7 +528,7 @@ def get_env_cfg(
         terminations=(
             {}
             if manual_commands
-            else get_termination_cfg(terrain_mode)
+            else get_termination_cfg()
         ),
 
         curriculum={},

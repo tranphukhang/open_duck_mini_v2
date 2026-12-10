@@ -228,8 +228,6 @@ class WalkingDiagnostics:
         ).reshape(2, 3, 3)
 
         # Nominal support plane for ZMP visualization.
-        # Read dynamically because mixed terrain may
-        # change on reset.
 
         floor_z = float(
             self.env.scene.env_origins[
