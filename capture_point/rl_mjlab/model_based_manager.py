@@ -40,10 +40,6 @@ class ModelBasedManager:
         self.dcm_error = self.q_mb.new_zeros((self.num_envs, 2))
         self.gait_phase = self.q_mb.new_zeros((self.num_envs, 2))
         self.gait_phase[:, 1] = 1.0
-        # Allocated before MJLab observation shape probing; seconds.
-        self.applied_step_duration = self.q_mb.new_full(
-            (self.num_envs, 1), self.config.period_phase / 2.0,
-        )
         self.actual_foot_positions_b = self.q_mb.new_zeros((self.num_envs, 6))
         self.output: WalkOutput | None = None
         self.initialized = False
@@ -65,11 +61,6 @@ class ModelBasedManager:
         )
         # Scheduler phase at t_k, before policy inference.
         self.gait_phase.copy_(scheduler.gait_phase())
-        # At a new step boundary this is the held schedule before the
-        # current Actor decision, not the not-yet-known new duration.
-        self.applied_step_duration.copy_(
-            scheduler.step_duration(scheduler.step_id)[:, None]
-        )
         base_pos_p, base_rot_p = self.adapter.read_base_pose()
         feet_b = self.points_to_body(state.feet_pos, base_pos_p, base_rot_p)
         self.actual_foot_positions_b.copy_(feet_b.reshape(self.num_envs, 6))
@@ -91,7 +82,6 @@ class ModelBasedManager:
         self.dcm_error[ids] = 0.0
         self.gait_phase[ids] = 0.0
         self.gait_phase[ids, 1] = 1.0
-        self.applied_step_duration[ids] = self.config.period_phase / 2.0
         self.actual_foot_positions_b[ids] = feet_b.flatten(start_dim=1)
         self.q_mb.copy_(self.controller.last_q_cmd)
         self.prepared = False

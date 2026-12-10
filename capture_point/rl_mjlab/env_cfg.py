@@ -53,7 +53,6 @@ from .observations import (
     actual_foot_positions,
     gait_phase,
     previous_requested_action,
-    applied_step_duration,
     actual_foot_contacts,
     reference_foot_contacts,
 )
@@ -114,7 +113,6 @@ OBS_DIM = (
     + 6               # Actual foot positions
     + 2               # Gait phase
     + ACTION_DIM      # Previous requested action (4)
-    + 1               # Current applied/held step duration (s)
 )
 
 CRITIC_OBS_DIM = (
@@ -351,11 +349,6 @@ def get_observation_terms():
         "previous_requested_action": ObservationTermCfg(
             func=previous_requested_action,
         ),
-
-        # 9. Applied/held step duration: 1D, seconds.
-        "applied_step_duration": ObservationTermCfg(
-            func=applied_step_duration,
-        ),
     }
 
 
@@ -382,14 +375,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 25D.
+        # Actor: 24D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 29D.
+        # Critic: 28D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
