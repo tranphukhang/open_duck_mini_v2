@@ -13,11 +13,13 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+import torch
 
 from .actuator_interface import ActuatorInterface
 from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
 from .walk_plotter import WalkPlotter
 from .walk_visualizer import WalkVisualizer
+from .velocity_preview import VelocityPreview
 
 
 HERE = Path(__file__).resolve().parent
@@ -537,6 +539,63 @@ def velocity_reference(
     ]
 
 
+def runner_command_time(
+    scheduler,
+    physics_elapsed: float,
+) -> float:
+    """Use the integer scheduler clock and verify MuJoCo synchronization."""
+    if scheduler.tick.numel() != 1:
+        raise ValueError("Standalone runner requires exactly one environment")
+
+    if not math.isfinite(physics_elapsed):
+        raise ValueError("Physics elapsed time must be finite")
+
+    t_cmd = int(scheduler.tick[0].item()) * scheduler.dt
+
+    if not math.isclose(
+        t_cmd, physics_elapsed, rel_tol=0.0, abs_tol=1e-7,
+    ):
+        raise RuntimeError(
+            "Controller and MuJoCo clocks are not synchronized: "
+            f"controller={t_cmd:.9f} s, physics={physics_elapsed:.9f} s"
+        )
+
+    return t_cmd
+
+
+def build_velocity_preview(
+    t: float,
+    vx: float,
+    vy: float,
+    duration: float,
+    ramp_up: float,
+    ramp_down: float,
+    *,
+    device="cpu",
+) -> VelocityPreview:
+    """Build the known motion profile relative to the current tick."""
+    if not all(math.isfinite(x) for x in (
+        t, vx, vy, duration, ramp_up, ramp_down,
+    )):
+        raise ValueError("Velocity preview parameters must be finite")
+
+    if t < 0.0:
+        raise ValueError("Motion elapsed time must be nonnegative")
+
+    target_velocity = torch.tensor(
+        [[vx, vy]], dtype=torch.float32, device=device,
+    )
+    elapsed = torch.tensor([t], dtype=torch.float32, device=device)
+
+    return VelocityPreview.from_motion(
+        target_velocity=target_velocity,
+        elapsed=elapsed,
+        duration=duration,
+        ramp_up=ramp_up,
+        ramp_down=ramp_down,
+    )
+
+
 # ==========================================================
 # 3. COMMAND-LINE ARGUMENTS
 # ==========================================================
@@ -1044,23 +1103,27 @@ def run(
 
             wall_start = time.perf_counter()
 
-            t_cmd = (
-                float(data.time)
-                - initial_time
+            # ------------------------------------------
+            # 1. Reference velocity and preview
+            # ------------------------------------------
+
+            physics_elapsed = float(data.time) - initial_time
+            t_cmd = runner_command_time(
+                controller.scheduler, physics_elapsed,
             )
 
-            # ------------------------------------------
-            # 1. Reference velocity
-            # ------------------------------------------
-
-            cmd = velocity_reference(
+            preview = build_velocity_preview(
                 t_cmd,
                 args.vx,
                 args.vy,
                 args.duration,
                 ramp_up,
                 ramp_down,
+                device=controller.device,
             )
+
+            # Preserve the existing instantaneous-command logging API.
+            cmd = preview.velocity_at(0.0)[0].detach().cpu().tolist()
 
             # ------------------------------------------
             # 2. Model-based gait controller
@@ -1068,7 +1131,7 @@ def run(
 
             out = controller.step(
                 data,
-                cmd,
+                preview,
             )
 
             q_target = (
