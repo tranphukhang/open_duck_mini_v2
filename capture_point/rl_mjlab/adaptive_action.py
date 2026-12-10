@@ -23,8 +23,8 @@ CP_GAIN_MIN = (0.05, 0.05)
 CP_GAIN_MAX = (0.5, 0.5)
 
 SWING_HEIGHT_NOMINAL = 0.010
-SWING_HEIGHT_MIN = 0.005
-SWING_HEIGHT_MAX = 0.02
+SWING_HEIGHT_MIN = 0.007
+SWING_HEIGHT_MAX = 0.03
 
 
 # ==========================================================
