@@ -6,9 +6,7 @@ No additional Actor forward pass, no random sampling, no change to rewards.
 """
 from __future__ import annotations
 
-import csv
 import math
-from pathlib import Path
 
 import torch
 from mjlab.rl import RslRlVecEnvWrapper
@@ -188,23 +186,17 @@ TRACE_FIELDS = (
 
 
 class EvaluationTrace:
-    """Stream one deterministic robot's executed parameters to CSV.
+    """Collect executed evaluation samples in RAM for interactive plots.
 
     Global time stays monotonic across episode resets. gait_time_s comes from
     WalkOutput.cp_time and is the scheduler time at the start of the tick.
     """
 
-    def __init__(self, output_dir, dt, mode):
-        self.output_dir = Path(output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=False)
-        self.path = self.output_dir / "adaptive_trace.csv"
+    def __init__(self, dt, mode):
         self.dt = float(dt)
         self.mode = mode
         self.step_count = 0
-        self.file = self.path.open("w", newline="", encoding="utf-8")
-        self.writer = csv.writer(self.file)
-        self.writer.writerow(TRACE_FIELDS)
-        self.file.flush()
+        self.rows = []
 
     @torch.no_grad()
     def record(self, action, output, reward, dones, extras, gain_delta, height_delta):
@@ -231,35 +223,34 @@ class EvaluationTrace:
         )).detach().cpu().tolist()
         self.step_count += 1
         # Reference command generated for t_(k+1); cp_time is t_k.
-        self.writer.writerow([self.step_count * self.dt, *row])
-        if self.step_count % 50 == 0:
-            self.file.flush()
+        self.rows.append([self.step_count * self.dt, *row])
 
     def close(self):
-        if not self.file.closed:
-            self.file.close()
-        if not self.step_count:
-            print(f"No evaluation samples; CSV header saved: {self.path}")
+        if not self.rows:
+            print("No evaluation samples to plot.")
             return
-        print(f"Evaluation CSV: {self.path}")
         try:
-            plot_evaluation(self.path, self.mode)
+            plot_evaluation(self.rows, self.mode)
+            import matplotlib.pyplot as plt
+            plt.show(block=True)
         except Exception as exc:
-            # CSV remains available if matplotlib is not installed or plotting fails.
             print(f"[WARN] Evaluation plot failed: {exc}")
+        finally:
+            self.rows.clear()
 
 
-def plot_evaluation(csv_path, mode="adaptive_rl"):
-    """Create PNG plots from CSV; headless-safe (Agg backend)."""
+def plot_evaluation(rows, mode="adaptive_rl"):
+    """Build the existing evaluation figures from RAM, without file output."""
     import numpy as np
-    import matplotlib
-    matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    csv_path = Path(csv_path)
-    data = np.atleast_1d(np.genfromtxt(csv_path, delimiter=",", names=True))
-    if not len(data):
-        return
+    if len(rows) == 0:
+        return []
+    values = np.asarray(rows, dtype=float)
+    if values.ndim != 2 or values.shape[1] != len(TRACE_FIELDS):
+        raise ValueError("Invalid evaluation sample shape")
+    data = {name: values[:, i] for i, name in enumerate(TRACE_FIELDS)}
+    figures = []
     t = data["time_s"]
     reset_times = t[data["done"] > 0.5]
     manual_reset_times = t[1:][(np.diff(data["gait_time_s"]) < -1e-6) & (data["done"][:-1] <= 0.5)]
@@ -269,7 +260,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     swing = data["swing_started"] > 0.5
     height_update = data["swing_height_update_allowed"] > 0.5
 
-    def finish(fig, axes, filename):
+    def finish(fig, axes):
         for ax in axes:
             for rt in reset_times:
                 ax.axvline(rt, color="0.65", ls=":", lw=0.8)
@@ -277,10 +268,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
             ax.legend(loc="best", fontsize=9)
         axes[-1].set_xlabel("Simulation time (s)")
         fig.tight_layout()
-        path = csv_path.parent / filename
-        fig.savefig(path, dpi=180, bbox_inches="tight")
-        plt.close(fig)
-        print(f"Evaluation plot: {path}")
+        figures.append(fig)
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     fig.suptitle(f"{mode}: deterministic actions (before/after tanh)")
@@ -290,7 +278,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
         ax.axhline(1.0, color="0.4", ls=":", label="Tanh bounds")
         ax.axhline(-1.0, color="0.4", ls=":")
         ax.set_ylabel(f"a_{name}")
-    finish(fig, axes, "actor_outputs.png")
+    finish(fig, axes)
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     fig.suptitle(f"{mode}: adaptive parameters actually applied")
@@ -311,7 +299,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     height_pad_mm = 50.0 * (SWING_HEIGHT_MAX - SWING_HEIGHT_MIN)
     ax.set_ylim(1000.0 * SWING_HEIGHT_MIN - height_pad_mm,
                 1000.0 * SWING_HEIGHT_MAX + height_pad_mm)
-    finish(fig, axes, "adaptive_parameters.png")
+    finish(fig, axes)
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 8), sharex=True)
     fig.suptitle(f"{mode}: applied CP gain change per control tick")
@@ -320,7 +308,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
         axes[i].set_ylabel(f"Delta K_{axis}")
     axes[2].plot(t, data["gain_rate_l2"], label="Gain rate L2")
     axes[2].set_ylabel("Squared gain change")
-    finish(fig, axes, "gain_rate.png")
+    finish(fig, axes)
 
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
     fig.suptitle(f"{mode}: applied swing height change per control tick")
@@ -331,7 +319,7 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
     axes[1].step(t, height_update.astype(float), where="post", label="Height update allowed")
     axes[1].set_yticks([0, 1])
     axes[1].set_ylabel("Update allowed")
-    finish(fig, axes, "swing_height_rate.png")
+    finish(fig, axes)
 
     fig, axes = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
     fig.suptitle(f"{mode}: Capture Point correction")
@@ -340,7 +328,8 @@ def plot_evaluation(csv_path, mode="adaptive_rl"):
         ax.plot(t, 1000.0 * data[f"cp_limited_{axis}_m"], label="After dead zone + limit")
         ax.plot(t, 1000.0 * data[f"cp_landing_offset_{axis}_m"], "--", label="Stored landing offset")
         ax.set_ylabel(f"Correction {axis} (mm)")
-    finish(fig, axes, "capture_point_correction.png")
+    finish(fig, axes)
+    return figures
 
 
 class DiagnosticVecEnv(RslRlVecEnvWrapper):
@@ -368,10 +357,10 @@ class DiagnosticVecEnv(RslRlVecEnvWrapper):
             self.unwrapped.model_based_manager.config.step_limit,
         )
 
-    def enable_evaluation(self, output_dir, mode):
+    def enable_evaluation(self, mode):
         if self.rollout_diagnostics is not None or self.evaluation_trace is not None:
             raise RuntimeError("Diagnostics are already configured")
-        self.evaluation_trace = EvaluationTrace(output_dir, self.unwrapped.step_dt, mode)
+        self.evaluation_trace = EvaluationTrace(self.unwrapped.step_dt, mode)
 
     @torch.no_grad()
     def step(self, actions):

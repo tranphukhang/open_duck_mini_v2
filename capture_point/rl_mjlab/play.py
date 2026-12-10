@@ -5,7 +5,6 @@ import argparse
 import math
 
 from dataclasses import asdict
-from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -43,7 +42,6 @@ DEFAULT_VX = 0.06
 DEFAULT_DURATION = 20.0
 
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
-DEFAULT_EVAL_ROOT = "logs/adaptive_eval"
 
 DEFAULT_MODE = "adaptive_rl"
 
@@ -139,20 +137,9 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=None,
-        help=(
-            "New directory for CSV and plots; "
-            "default: logs/adaptive_eval/"
-            "<timestamp>_<mode>"
-        ),
-    )
-
-    parser.add_argument(
-        "--no-trace",
+        "--no-plot",
         action="store_true",
-        help="Disable evaluation CSV and plots",
+        help="Disable interactive evaluation plots (e.g. on a server).",
     )
 
     parser.add_argument(
@@ -647,36 +634,12 @@ def main():
         f"Policy observation dimension: {OBS_DIM}"
     )
 
-    # --------------------------------------------------
-    # Evaluation logging directory
-    # --------------------------------------------------
-
-    output_dir = args.output_dir
-
-    if output_dir is None:
-
-        stamp = datetime.now().strftime(
-            "%Y-%m-%d_%H-%M-%S_%f"
-        )
-
-        output_dir = (
-            Path(DEFAULT_EVAL_ROOT)
-            / f"{stamp}_{args.mode}_{args.terrain}"
-        )
-
-    output_dir = (
-        output_dir.expanduser().resolve()
-    )
-
     print(
         f"Checkpoint: {checkpoint} | "
         f"Headless: {args.headless}"
     )
 
-    print(
-        f"Evaluation trace: "
-        f"{'OFF' if args.no_trace else output_dir}"
-    )
+    print(f"Evaluation plots: {'OFF' if args.no_plot else 'ON (RAM only)'}")
 
     # --------------------------------------------------
     # Create environment and evaluation policy
@@ -717,12 +680,8 @@ def main():
             actor,
         )
 
-        if not args.no_trace:
-
-            wrapped.enable_evaluation(
-                output_dir,
-                args.mode,
-            )
+        if not args.no_plot:
+            wrapped.enable_evaluation(args.mode)
 
         # --------------------------------------------------
         # Headless or interactive simulation
@@ -767,12 +726,13 @@ def main():
         print("Evaluation interrupted.")
 
     finally:
-
-        if wrapped is not None:
-            wrapped.finish_diagnostics()
-
-        if env is not None:
-            env.close()
+        # Release simulation resources before opening blocking Matplotlib windows.
+        try:
+            if env is not None:
+                env.close()
+        finally:
+            if wrapped is not None:
+                wrapped.finish_diagnostics()
 
 
 if __name__ == "__main__":
