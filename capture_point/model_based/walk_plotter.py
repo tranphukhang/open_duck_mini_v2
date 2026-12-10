@@ -58,6 +58,8 @@ class WalkPlotData:
     joint_cmd: np.ndarray            # (T,10), final clipped/held command
     tau_actual: np.ndarray           # (T,10), actuator torque at last physics substep, N*m
     contact: np.ndarray              # (T,2), planned support flags
+    foot_z_ref: np.ndarray           # (T,2), reference site z relative to home, m
+    foot_z_actual: np.ndarray        # (T,2), actual site z relative to home, m
     zmp_plan: np.ndarray             # (T,2), LIPM-MPC ZMP, m
     zmp_actual: np.ndarray           # (T,2), contact ZMP in support-anchored {P}, m
     zmp_actual_world: np.ndarray     # (T,2), contact ZMP in {W}, m
@@ -142,6 +144,9 @@ class WalkPlotter:
         self.omega = float(controller.capture_point.omega)
         if not np.isfinite(self.omega) or self.omega <= 0:
             raise ValueError("LIPM omega must be finite and positive")
+        # Fixed initial reference for both feet; do not re-anchor on stance.
+        self.foot_z_home = self._float_array(
+            controller.planner.feet0[self.env_index, :, 2])
         self._samples: list[dict[str, Any]] = []
         self.figures = []
 
@@ -490,6 +495,8 @@ class WalkPlotter:
             # Actuator torque computed in the last mj_step, not net joint load.
             "tau_actual": self._float_array(d.qfrc_actuator[self.dof_addresses]),
             "contact": self._to_numpy(output.contact[i]).astype(bool),
+            "foot_z_ref": self._float_array(feet_plan[:, 2]) - self.foot_z_home,
+            "foot_z_actual": self._float_array(gt.feet_pos[i, :, 2]) - self.foot_z_home,
             "zmp_plan": self._float_array(output.zmp[i]),
             "zmp_actual": zmp_actual,
             "zmp_actual_world": zmp_world,
@@ -839,7 +846,32 @@ class WalkPlotter:
         else:
             fig8 = fig9 = fig10 = None
 
-        self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10)
+        # Foot-site vertical trajectories relative to the fixed home pose.
+        fig11, axes11 = plt.subplots(2, 1, figsize=(13, 7), sharex=True,
+                                     constrained_layout=True)
+        fig11.suptitle(f"{self.case_name} | Swing foot height", fontweight="bold")
+        for k, foot in enumerate(("Left foot", "Right foot")):
+            ax = axes11[k]
+            ax.plot(t, 1000.0 * a.foot_z_ref[:, k], "--", color="tab:blue",
+                    linewidth=1.7, label="Reference")
+            ax.plot(t, 1000.0 * a.foot_z_actual[:, k], color="tab:orange",
+                    linewidth=1.3, label="Actual")
+            ax.axhline(0.0, color="0.5", linewidth=0.8, linestyle=":")
+            # Planned swing shading, not measured contact state. The sample
+            # belongs to the preceding control interval, ending at t[i].
+            edges = np.r_[t[0] - self.controller.cfg.dt, t]
+            swing = ~a.contact[:, k].astype(bool)
+            changes = np.diff(np.r_[False, swing, False].astype(np.int8))
+            starts = np.flatnonzero(changes == 1)
+            stops = np.flatnonzero(changes == -1)
+            for j, (start, stop) in enumerate(zip(starts, stops)):
+                ax.axvspan(edges[start], edges[stop], color="tab:green",
+                           alpha=0.10, linewidth=0,
+                           label="Planned swing" if j == 0 else "_nolegend_")
+            self._style_axis(ax, foot, "Height relative to home (mm)")
+        axes11[0].set_xlabel("")
+
+        self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11)
                         if fig is not None]
         return self.figures
 
