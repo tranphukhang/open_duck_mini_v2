@@ -21,6 +21,7 @@ from .footstep_planner import FootstepPlanner
 from .capture_point import CapturePoint
 from .zmp_generator import ZMPGenerator
 from .lipm_mpc import LIPMMPC
+from .velocity_preview import VelocityPreview
 from .swing_trajectory import SwingTrajectoryGenerator
 from .robot_kinematics import RobotKinematics
 from .whole_body_IK import WholeBodyIK
@@ -202,6 +203,34 @@ class WalkController:
         if val.device.type == "cpu" and not bool(finite.all()):
             raise ValueError("cmd must be finite")
         return torch.where(finite[:, None], val, torch.zeros_like(val)), finite
+
+    def _velocity_preview(self, cmd):
+        """Accept a legacy velocity tensor or an explicit batched preview."""
+        if not isinstance(cmd, VelocityPreview):
+            velocity, valid = self._command(cmd)
+            return VelocityPreview.constant(velocity), valid
+
+        p = cmd
+        if (p.num_envs != self.n or p.base.device != self.scheduler.t.device
+                or p.base.dtype != torch.float32 or p.delta.shape[1] < 1):
+            raise ValueError("Preview must match controller batch, device and float32 dtype")
+
+        valid = (torch.isfinite(p.base).all(dim=1)
+                 & torch.isfinite(p.delta).all(dim=(1, 2))
+                 & torch.isfinite(p.start).all(dim=1)
+                 & torch.isfinite(p.duration).all(dim=1)
+                 & (p.duration >= 0).all(dim=1))
+        if p.base.device.type == "cpu" and not bool(valid.all()):
+            raise ValueError("Velocity preview must be finite with nonnegative durations")
+
+        # Isolate invalid CUDA rows without synchronizing the control tick.
+        preview = VelocityPreview(
+            torch.where(valid[:, None], p.base, 0.0),
+            torch.where(valid[:, None, None], p.delta, 0.0),
+            torch.where(valid[:, None], p.start, 0.0),
+            torch.where(valid[:, None], p.duration, 0.0),
+        )
+        return preview, valid
 
     def _check_state(self, state: GroundTruthState, *, full=False):
         """Validate the tensor interface without reading GPU values on the CPU."""
@@ -416,7 +445,7 @@ class WalkController:
 
     @torch.no_grad()
     def step(self, data, cmd) -> WalkOutput:
-        """Read the current MuJoCo state and execute one gait tick."""
+        """Execute a gait tick with a velocity tensor or VelocityPreview."""
         if not self.initialized:
             raise RuntimeError("Call reset(data) before step(data, cmd)")
         return self.step_from_state(self.estimator.update(self._data_list(data)), cmd)
@@ -424,7 +453,7 @@ class WalkController:
     @torch.no_grad()
     def step_from_state(self, state: GroundTruthState, cmd, *,
                         cp_gain=None, swing_height=None) -> WalkOutput:
-        """Original one-call interface, with optional adaptive parameters."""
+        """One-call interface with a velocity tensor or preview and optional adaptive parameters."""
         self.prepare_from_state(state, cmd)
         return self.step_prepared(cp_gain=cp_gain, swing_height=swing_height)
 
@@ -440,7 +469,7 @@ class WalkController:
         if self._prepared_tick is not None:
             raise RuntimeError("A controller tick is already prepared")
         self._check_state(state)
-        vel_cmd, cmd_valid = self._command(cmd)
+        preview, cmd_valid = self._velocity_preview(cmd)
         B = self.n
         t = self.scheduler.t
         # Invalid CUDA command rows hold the previous output and do not
@@ -452,7 +481,10 @@ class WalkController:
         j_now = self.scheduler.step_index(t)
         stance = self.scheduler.stance_feet(j_now)
         new_step = self.scheduler.new_step_event(j_now, self.last_step)
-        self.planner.update_new_step(j_now, new_step, stance, vel_cmd)
+        self.planner.update_new_step(
+            j_now, new_step, stance,
+            scheduler=self.scheduler, preview=preview,
+        )
         self.last_step = j_now.clone()
 
         # 3. Express measured CoM in the *planner's* coordinate convention.
@@ -479,7 +511,7 @@ class WalkController:
         )
         self.com_position_error.copy_(measured_com_plan[:, :2] - self.com_state[:, :, 0])
         self.com_velocity_error.copy_(measured_vel[:, :2] - self.com_state[:, :, 1])
-        self._prepared_tick = (gt, vel_cmd, t, j_now, stance, dcm_error)
+        self._prepared_tick = (gt, preview, t, j_now, stance, dcm_error)
 
     @torch.no_grad()
     def step_prepared(self, *, cp_gain=None, swing_height=None) -> WalkOutput:
@@ -491,7 +523,7 @@ class WalkController:
         """
         if self._prepared_tick is None:
             raise RuntimeError("Call prepare_from_state before step_prepared")
-        gt, vel_cmd, t, j_now, stance, dcm_error = self._prepared_tick
+        gt, preview, t, j_now, stance, dcm_error = self._prepared_tick
         cfg = self.cfg
         B = self.n
         b = torch.arange(B, device=self.device)
@@ -533,13 +565,15 @@ class WalkController:
         cp_time = t.clone()
 
         # 5. Generate horizon ZMP and update LIPM CoM at time t_(k+1).
-        footsteps, j_base = self.planner.footstep_sequence(j_now, vel_cmd)
+        footsteps, j_base = self.planner.footstep_sequence(
+            j_now, scheduler=self.scheduler, preview=preview,
+        )
         zmp_ref = self.zmp_generator.generate(
             footsteps, j_base, self.scheduler,
         )
         # LIPM-MPC is open-loop in the CoM state: no GT position/velocity
         # feedback injection. Ground Truth affects CP.
-        vref = vel_cmd[:, None, :].expand(-1, cfg.horizon, -1)
+        vref = preview.mpc_reference(cfg.dt, cfg.horizon)
         self.com_state = self.mpc.step(self.com_state, zmp_ref, vref)
 
         # 6. Swing trajectory and planned contact at t_(k+1).
@@ -556,14 +590,15 @@ class WalkController:
         # of SSP, i.e. 0 <= s_(k+1) < 0.5. Hold from apex onward
         # and throughout DSP. Use the scheduler time tolerance to avoid
         # admitting the apex sample due to float32 rounding.
-        apex_time = self.swing.ds_duration + 0.5 * self.swing.swing_duration
-        eps = 1e-3 * cfg.dt
-        swing_height_update_allowed = ss_next & (local_next + eps < apex_time)
+        swing_height_update_allowed = self.swing.height_update_allowed(
+            j_next, local_next, ss_next, scheduler=self.scheduler,
+        )
         self.applied_swing_height.copy_(torch.where(
             swing_height_update_allowed, requested_height, self.applied_swing_height))
         feet_des, contact_next = self.swing.generate(
             footsteps, j_base, j_next, local_next, contact_next,
             swing_height=self.applied_swing_height,
+            scheduler=self.scheduler,
         )
         com_des = torch.cat((self.com_state[:, :, 0], self.com_z[:, None]), dim=1)
 
