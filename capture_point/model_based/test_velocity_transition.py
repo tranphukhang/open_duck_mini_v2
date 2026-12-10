@@ -160,7 +160,7 @@ def main(argv=None):
     from .terrain_cfg import load_terrain_model, out_of_terrain_patch
     from .actuator_interface import ActuatorInterface
     from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
-    from .run_common import (find_mjcf, initialize_simulation,
+    from .run import (find_mjcf, initialize_simulation,
                              adaptive_ramp_duration, runner_command_time)
 
     config = WalkConfig(swing_height=args.swing_height_mm / 1000.0)
@@ -175,7 +175,7 @@ def main(argv=None):
     xml = find_mjcf(args.xml)
     model = load_terrain_model(xml, args.terrain)
     data = mujoco.MjData(model)
-    # Preserve initialization order of run_common.py (BAM armature before home).
+    # Preserve initialization order of run.py (BAM armature before home).
     actuator = ActuatorInterface(model, data, JOINT_NAMES)
     initialize_simulation(model, data)
     actuator.reset()

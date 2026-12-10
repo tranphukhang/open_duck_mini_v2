@@ -30,15 +30,8 @@ class SwingTrajectoryGenerator:
         for step j.
         """
 
-        ds = (
-            scheduler.ds_ticks
-            * scheduler.dt
-        )
-
-        ss = (
-            scheduler.step_duration(j)
-            - ds
-        )
+        ds = scheduler.dsp_duration(j)
+        ss = scheduler.ssp_duration(j)
 
         return ds, ss
 

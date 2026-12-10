@@ -80,10 +80,7 @@ class ZMPGenerator:
         )
 
         # ContactScheduler is the source of DSP timing.
-        ds_duration = (
-            scheduler.ds_ticks
-            * scheduler.dt
-        )
+        ds_duration = scheduler.dsp_duration(j_future)
 
         ds_condition, _ = scheduler.phase_state(
             j_future,

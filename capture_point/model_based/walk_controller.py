@@ -97,6 +97,9 @@ class WalkOutput:
     swing_height: torch.Tensor     # (B,), applied amplitude in m
     swing_started: torch.Tensor    # (B,), planned DSP -> SSP transition
     swing_height_update_allowed: torch.Tensor  # (B,), first half of SSP at t_(k+1)
+    step_ticks: torch.Tensor       # (B,), applied step length at t_k
+    dsp_ticks: torch.Tensor        # (B,), applied DSP length at t_k
+    step_timing_update_allowed: torch.Tensor  # (B,), new step boundary at t_k
 
 
 class WalkController:
@@ -437,25 +440,28 @@ class WalkController:
         return base_pos, base_rot, q, ks
 
     @torch.no_grad()
-    def step(self, data, cmd) -> WalkOutput:
+    def step(self, data, cmd, *, step_ticks=None) -> WalkOutput:
         """Execute a gait tick with a velocity tensor or VelocityPreview."""
         if not self.initialized:
             raise RuntimeError("Call reset(data) before step(data, cmd)")
-        return self.step_from_state(self.estimator.update(self._data_list(data)), cmd)
+        return self.step_from_state(self.estimator.update(self._data_list(data)), cmd,
+                                    step_ticks=step_ticks)
 
     @torch.no_grad()
     def step_from_state(self, state: GroundTruthState, cmd, *,
-                        cp_gain=None, swing_height=None) -> WalkOutput:
+                        cp_gain=None, swing_height=None, step_ticks=None) -> WalkOutput:
         """One-call interface with a velocity tensor or preview and optional adaptive parameters."""
         self.prepare_from_state(state, cmd)
-        return self.step_prepared(cp_gain=cp_gain, swing_height=swing_height)
+        return self.step_prepared(cp_gain=cp_gain, swing_height=swing_height,
+                                  step_ticks=step_ticks)
 
     @torch.no_grad()
     def prepare_from_state(self, state: GroundTruthState, cmd) -> None:
         """Prepare t_k errors after updating the step, before policy action.
 
-        Does not advance the MPC, IK, scheduler clock or physics. The planner
-        commits the new step exactly once here. Finish with step_prepared.
+        Does not advance the MPC, IK, scheduler clock or physics. Commit
+        support only here; nominal landing is planned after adaptive timing
+        in step_prepared.
         """
         if not self.initialized:
             raise RuntimeError("Call reset_from_state or reset before prepare_from_state")
@@ -470,15 +476,11 @@ class WalkController:
         gt = GroundTruthState(state.com_pos, state.com_vel, state.feet_pos,
                               state.com_relative_to_feet, state.valid & cmd_valid)
 
-        # 2. Contact scheduler + commit new landing.
+        # 2. Commit the new support before observing DCM; defer the landing.
         j_now = self.scheduler.step_index(t)
         stance = self.scheduler.stance_feet(j_now)
         new_step = self.scheduler.new_step_event(j_now, self.last_step)
-        self.planner.update_new_step(
-            j_now, new_step, stance,
-            scheduler=self.scheduler, preview=preview,
-        )
-        self.last_step = j_now.clone()
+        self.planner.update_support(j_now, new_step, stance)
 
         # 3. Express measured CoM in the *planner's* coordinate convention.
         # Planned support foot + (GT CoM - GT foot); use prior tick's contact,
@@ -504,19 +506,20 @@ class WalkController:
         )
         self.com_position_error.copy_(measured_com_plan[:, :2] - self.com_state[:, :, 0])
         self.com_velocity_error.copy_(measured_vel[:, :2] - self.com_state[:, :, 1])
-        self._prepared_tick = (gt, preview, t, j_now, stance, dcm_error)
+        self._prepared_tick = (gt, preview, t, j_now, stance, dcm_error, new_step)
 
     @torch.no_grad()
-    def step_prepared(self, *, cp_gain=None, swing_height=None) -> WalkOutput:
+    def step_prepared(self, *, cp_gain=None, swing_height=None, step_ticks=None) -> WalkOutput:
         """Consume the prepared t_k state once; generate command for t_(k+1).
 
         cp_gain: (2,) or (B,2). swing_height: scalar or (B,).
-        None uses WalkConfig's nominal parameters. Bounds for learned actions
-        live in the RL action adapter, not in the nominal gait algorithm.
+        step_ticks: scalar or (B,) integer request; applied only at a new
+        step boundary. None retains scheduled timing. Gain/height None uses
+        nominal config. Learned action bounds belong in the RL adapter.
         """
         if self._prepared_tick is None:
             raise RuntimeError("Call prepare_from_state before step_prepared")
-        gt, preview, t, j_now, stance, dcm_error = self._prepared_tick
+        gt, preview, t, j_now, stance, dcm_error, new_step = self._prepared_tick
         cfg = self.cfg
         B = self.n
         b = torch.arange(B, device=self.device)
@@ -542,6 +545,29 @@ class WalkController:
         gt = GroundTruthState(gt.com_pos, gt.com_vel, gt.feet_pos,
                               gt.com_relative_to_feet, gt.valid & params_valid)
         self.applied_cp_gain.copy_(gain)
+
+        # 3b. Method B: apply timing at t_k after observation, then plan
+        # the new nominal foothold. All later references use this schedule.
+        if step_ticks is not None:
+            requested_ticks = self.scheduler._integer_ticks(step_ticks, self.scheduler.step_ticks.shape)
+            # Conservative lower bound: avoid exhausting the finite footstep
+            # preview over the MPC horizon, including the final current tick.
+            min_ticks = max(2, math.ceil(cfg.horizon / (cfg.num_footsteps - 3)))
+            eligible = new_step & gt.valid
+            if bool(((requested_ticks < min_ticks) & eligible).any()):
+                raise ValueError(f"step_ticks must be >= {min_ticks} for the MPC preview")
+            # Invalid state rows keep the previously scheduled duration.
+            requested_ticks = torch.where(gt.valid, requested_ticks, self.scheduler.step_ticks)
+        else:
+            requested_ticks = None
+        timing_update_allowed = self.scheduler.commit_step_timing(requested_ticks, mask=new_step)
+        self.planner.plan_nominal_landing(
+            j_now, new_step, stance, scheduler=self.scheduler, preview=preview,
+        )
+        self.last_step = j_now.clone()
+        # Save timing at t_k before count() advances to the next step.
+        applied_step_ticks = self.scheduler.step_tick_count(j_now).clone()
+        applied_dsp_ticks = self.scheduler.dsp_tick_count(j_now).clone()
 
         # 4. CP correction, only while landing adjustment is still possible.
         correction_raw, correction_dz, correction = (
@@ -652,4 +678,7 @@ class WalkController:
             swing_height=self.applied_swing_height.clone(),
             swing_started=swing_started,
             swing_height_update_allowed=swing_height_update_allowed,
+            step_ticks=applied_step_ticks,
+            dsp_ticks=applied_dsp_ticks,
+            step_timing_update_allowed=timing_update_allowed,
         )

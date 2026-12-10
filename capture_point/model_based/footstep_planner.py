@@ -116,77 +116,31 @@ class FootstepPlanner:
     # 3. COMMIT NEW STEP
     # ==========================================================
 
-    def update_new_step(
-        self,
-        j_now,
-        new_step,
-        stance,
-        *,
-        scheduler,
-        preview,
-    ):
-        """
-        Commit nominal landing only at a new step boundary.
-
-        Call at scheduler.t before advancing the scheduler.
-
-        For rows without a new step, the candidate is discarded.
-        """
-
-        swing = 1 - stance
-
+    def update_support(self, j_now, new_step, stance):
+        """Commit the previous landing to the new support before observation."""
         first = new_step & (j_now == 0)
-
         later = new_step & (j_now > 0)
-
         fs = self.feet_start.clone()
+        b = torch.arange(fs.shape[0], device=fs.device)
+        fs[b, stance] = torch.where(later[:, None], self.updated_landing, fs[b, stance])
+        fs = torch.where(first[:, None, None], self.feet0, fs)
+        self.feet_start = torch.where(new_step[:, None, None], fs, self.feet_start)
 
-        b = torch.arange(
-            fs.shape[0],
-            device=fs.device,
-        )
-
-        # The previous swing foot becomes the new stance foot.
-        fs[b, stance] = torch.where(
-            later[:, None],
-            self.updated_landing,
-            fs[b, stance],
-        )
-
-        fs = torch.where(
-            first[:, None, None],
-            self.feet0,
-            fs,
-        )
-
-        # New-step rows are at t_j. Integrate the known command
-        # over the current scheduled step; discard non-new-step rows.
+    def plan_nominal_landing(self, j_now, new_step, stance, *, scheduler, preview):
+        """Commit the new nominal landing after the timing decision."""
+        fs = self.feet_start
+        b = torch.arange(fs.shape[0], device=fs.device)
         duration = scheduler.step_duration(j_now)
         displacement = preview.integrate(torch.zeros_like(duration), duration)
-        offset = self._offset_from_displacement(swing, displacement).to(fs)
+        offset = self._offset_from_displacement(1 - stance, displacement).to(fs)
+        land = fs[b, stance] + offset
+        self.nominal_landing = torch.where(new_step[:, None], land, self.nominal_landing)
+        self.updated_landing = torch.where(new_step[:, None], land, self.updated_landing)
 
-        land = (
-            fs[b, stance] + offset
-        )
-
-        # Commit only when a new step starts.
-        self.feet_start = torch.where(
-            new_step[:, None, None],
-            fs,
-            self.feet_start,
-        )
-
-        self.nominal_landing = torch.where(
-            new_step[:, None],
-            land,
-            self.nominal_landing,
-        )
-
-        self.updated_landing = torch.where(
-            new_step[:, None],
-            land,
-            self.updated_landing,
-        )
+    def update_new_step(self, j_now, new_step, stance, *, scheduler, preview):
+        """Compatibility API for non-adaptive callers."""
+        self.update_support(j_now, new_step, stance)
+        self.plan_nominal_landing(j_now, new_step, stance, scheduler=scheduler, preview=preview)
 
     # ==========================================================
     # 4. CAPTURE POINT LANDING CORRECTION

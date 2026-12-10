@@ -28,7 +28,7 @@ from .adaptive_controller import AdaptiveController
 from ..model_based.walk_controller import JOINT_NAMES
 from ..model_based.actuator_interface import ActuatorInterface
 
-from ..model_based.run_common import (
+from ..model_based.run import (
     find_mjcf,
     initialize_simulation,
     resolve_ramp_durations,

@@ -380,7 +380,7 @@ def main():
         ActuatorInterface,
     )
 
-    from ..model_based.run_common import (
+    from ..model_based.run import (
         initialize_simulation,
         adaptive_ramp_duration,
         runner_command_time,
