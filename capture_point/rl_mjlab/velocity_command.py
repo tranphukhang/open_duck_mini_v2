@@ -7,15 +7,12 @@ from mjlab.tasks.velocity.mdp.velocity_command import (
     UniformVelocityCommand, UniformVelocityCommandCfg,
 )
 
-from ..model_based.velocity_preview import VelocityPreview
+from ..model_based.velocity_preview import (
+    VelocityPreview, adaptive_ramp_duration_batch, ramp_phase, quintic_smoothstep,
+)
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
-
-RAMP_REF_VELOCITY = 0.1
-RAMP_REF_CYCLES = 2.0
-RAMP_MIN_CYCLES = 0.5
-
 
 @dataclass(kw_only=True)
 class SmoothVelocityCommandCfg(UniformVelocityCommandCfg):
@@ -47,10 +44,9 @@ class SmoothVelocityCommand(UniformVelocityCommand):
         target_w = self.vel_command_w[env_ids].clone()
         self.target_velocity_w[env_ids] = target_w
         self.start_velocity_w[env_ids] = start_w
-        delta = torch.linalg.vector_norm(target_w[:, :2] - start_w[:, :2], dim=-1)
-        cycles = (RAMP_REF_CYCLES * delta / RAMP_REF_VELOCITY).clamp_min(RAMP_MIN_CYCLES)
-        duration = self.period_phase * cycles
-        self.ramp_duration[env_ids] = torch.where(delta > 0.0, duration, 0.0)
+        self.ramp_duration[env_ids] = adaptive_ramp_duration_batch(
+            target_w[:, :2] - start_w[:, :2], self.period_phase,
+        )
         self.ramp_elapsed[env_ids] = 0.0
         self.vel_command_w[env_ids] = start_w
         self.vel_command_b[env_ids] = start_b
@@ -63,10 +59,8 @@ class SmoothVelocityCommand(UniformVelocityCommand):
     def _update_command(self, env_ids=None):
         ids = slice(None) if env_ids is None else env_ids
         duration = self.ramp_duration[ids]
-        safe_duration = torch.where(duration > 0.0, duration, 1.0)
-        s = (self.ramp_elapsed[ids] / safe_duration).clamp(0.0, 1.0)
-        s = torch.where(duration > 0.0, s, 1.0)
-        sigma = (s**3 * (10.0 + s * (-15.0 + 6.0 * s))).unsqueeze(-1)
+        s = ramp_phase(self.ramp_elapsed[ids], duration)
+        sigma = quintic_smoothstep(s).unsqueeze(-1)
         start, target = self.start_velocity_w[ids], self.target_velocity_w[ids]
         velocity = start + sigma * (target - start)
         self.vel_command_w[ids] = torch.where((s >= 1.0).unsqueeze(-1), target, velocity)

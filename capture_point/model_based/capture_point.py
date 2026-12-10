@@ -4,10 +4,10 @@ import torch
 class CapturePoint:
     def __init__(self, com_height, step_gain=(0.4, 0.3),
                  step_limit=(0.04, 0.03), min_step_width=0.12,
-                 device="cpu", *, step_deadzone=(0.0, 0.0)):
+                 device="cpu", *, step_deadzone=(0.0, 0.0), gravity=9.81):
         self.device = torch.device(device)
         self.com_height = com_height
-        self.g = 9.81
+        self.g = gravity
         self.omega = (self.g / self.com_height) ** 0.5
 
         # Nominal gains remain available for the original Model-Based API.
@@ -44,9 +44,6 @@ class CapturePoint:
         )
         correction = torch.clamp(correction_dz, min=-self.step_limit, max=self.step_limit)
         return correction_raw, correction_dz, correction
-
-    def compute_correction(self, dcm_error, *, step_gain=None):
-        return self.compute_correction_components(dcm_error, step_gain=step_gain)[2]
 
     def correct_landing(self, nominal_landing, correction, stance, stance_y):
         corrected_landing = nominal_landing.clone()

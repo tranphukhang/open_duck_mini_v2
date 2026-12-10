@@ -126,14 +126,10 @@ class WalkController:
             double_support=c.double_support, num_envs=self.n, device=self.device,
         )
         self.planner = FootstepPlanner(
-            num_envs=self.n, period_phase=c.period_phase,
-            num_footsteps=c.num_footsteps, device=self.device,
+            num_envs=self.n, num_footsteps=c.num_footsteps, device=self.device,
         )
         self.zmp_generator = ZMPGenerator(horizon=c.horizon)
-        self.swing = SwingTrajectoryGenerator(
-            period_phase=c.period_phase, double_support=c.double_support,
-            swing_height=c.swing_height,
-        )
+        self.swing = SwingTrajectoryGenerator(swing_height=c.swing_height)
         self.ik = WholeBodyIK(self.kin)
         self.capture_point: CapturePoint | None = None
         self.mpc: LIPMMPC | None = None
@@ -215,11 +211,7 @@ class WalkController:
                 or p.base.dtype != torch.float32 or p.delta.shape[1] < 1):
             raise ValueError("Preview must match controller batch, device and float32 dtype")
 
-        valid = (torch.isfinite(p.base).all(dim=1)
-                 & torch.isfinite(p.delta).all(dim=(1, 2))
-                 & torch.isfinite(p.start).all(dim=1)
-                 & torch.isfinite(p.duration).all(dim=1)
-                 & (p.duration >= 0).all(dim=1))
+        valid = p.valid_rows()
         if p.base.device.type == "cpu" and not bool(valid.all()):
             raise ValueError("Velocity preview must be finite with nonnegative durations")
 
@@ -255,11 +247,12 @@ class WalkController:
             step_limit=self.cfg.step_limit,
             step_deadzone=self.cfg.step_deadzone,
             min_step_width=self.cfg.min_step_width, device=self.device,
+            gravity=self.cfg.gravity,
         )
         self.mpc = LIPMMPC(
             com_height=h, dt=self.cfg.dt, horizon=self.cfg.horizon,
             q_zmp=self.cfg.q_zmp, q_vel=self.cfg.q_vel,
-            r_jerk=self.cfg.r_jerk, device=self.device,
+            r_jerk=self.cfg.r_jerk, device=self.device, gravity=self.cfg.gravity,
         )
         self.mpc.build_model()
         self.mpc.build_state_prediction()

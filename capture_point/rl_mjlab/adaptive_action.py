@@ -162,22 +162,9 @@ class AdaptiveAction(ActionTerm):
             device=self.device,
         )
 
-        # Normalized parameters actually applied.
-        self._applied_action = torch.zeros_like(
-            self._raw_action
-        )
-
-        self._previous_applied_action = torch.zeros_like(
-            self._raw_action
-        )
-
         # Physical CP gains.
         self._current_gain = self._raw_action.new_zeros(
             (self.num_envs, 2)
-        )
-
-        self._previous_gain = torch.zeros_like(
-            self._current_gain
         )
 
         # Model-based joint position targets.
@@ -210,20 +197,8 @@ class AdaptiveAction(ActionTerm):
         return self._previous_requested_action
 
     @property
-    def applied_action(self):
-        return self._applied_action
-
-    @property
-    def previous_applied_action(self):
-        return self._previous_applied_action
-
-    @property
     def current_gain(self):
         return self._current_gain
-
-    @property
-    def previous_gain(self):
-        return self._previous_gain
 
     @property
     def q_cmd(self):
@@ -277,16 +252,7 @@ class AdaptiveAction(ActionTerm):
 
         self._has_action_history.fill_(True)
 
-        # 4. Store previous applied parameters.
-        self._previous_applied_action.copy_(
-            self._applied_action
-        )
-
-        self._previous_gain.copy_(
-            self._current_gain
-        )
-
-        # 5. Run model-based controller.
+        # 4. Run model-based controller.
         if self._env.manual_commands:
 
             output = manager.step_prepared()
@@ -302,19 +268,12 @@ class AdaptiveAction(ActionTerm):
                 swing_height=height,
             )
 
-        # 6. Store actually applied parameters.
+        # 5. Store applied CP gains for transition diagnostics.
         self._current_gain.copy_(
             output.cp_gain
         )
 
-        self._applied_action.copy_(
-            normalize_parameters(
-                output.cp_gain,
-                output.swing_height,
-            )
-        )
-
-        # 7. Store joint position command.
+        # 6. Store joint position command.
         self._q_cmd.copy_(
             output.q_cmd
         )
@@ -356,7 +315,6 @@ class AdaptiveAction(ActionTerm):
         )
 
         self._current_gain[ids] = gain
-        self._previous_gain[ids] = gain
 
         selected_gain = self._current_gain[ids]
 
@@ -373,9 +331,5 @@ class AdaptiveAction(ActionTerm):
         self._requested_action[ids] = normalized
 
         self._previous_requested_action[ids] = normalized
-
-        self._applied_action[ids] = normalized
-
-        self._previous_applied_action[ids] = normalized
 
         self._q_cmd[ids] = 0.0

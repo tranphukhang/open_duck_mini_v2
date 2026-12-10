@@ -125,9 +125,6 @@ class ModelBasedEnv(ManagerBasedRlEnv):
 
     def _get_velocity_command(self):
 
-        if self.manual_commands:
-            return self.velocity_command
-
         return self.command_manager.get_term(
             "twist"
         ).get_velocity_preview()
@@ -185,13 +182,7 @@ class ModelBasedEnv(ManagerBasedRlEnv):
             # Match the controller's per-row invalid-preview fallback.
             # The original preview still reaches the controller so its
             # validity flag and CPU error behavior are preserved.
-            valid = (
-                torch.isfinite(preview.base).all(dim=1)
-                & torch.isfinite(preview.delta).all(dim=(1, 2))
-                & torch.isfinite(preview.start).all(dim=1)
-                & torch.isfinite(preview.duration).all(dim=1)
-                & (preview.duration >= 0).all(dim=1)
-            )
+            valid = preview.valid_rows()
             cmd = torch.where(valid[:, None], cmd, 0.0)
         else:
             # Legacy manual command interface: (2,) or (B,2).

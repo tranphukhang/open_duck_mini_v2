@@ -3,29 +3,8 @@ import torch
 
 class SwingTrajectoryGenerator:
 
-    def __init__(
-        self,
-        period_phase=0.4,
-        double_support=0.1,
-        swing_height=0.02,
-    ):
-
-        self.period_phase = period_phase
-        self.double_support = double_support
+    def __init__(self, swing_height=0.02):
         self.swing_height = swing_height
-
-        # Legacy nominal durations.
-        # Used only without a scheduler.
-        self.step_duration = period_phase / 2.0
-
-        self.ds_duration = (
-            double_support * period_phase
-        )
-
-        self.swing_duration = (
-            self.step_duration
-            - self.ds_duration
-        )
 
     # ==========================================================
     # 1. HORIZONTAL SWING INTERPOLATION
@@ -45,18 +24,11 @@ class SwingTrajectoryGenerator:
     def phase_durations(
         self,
         j,
-        scheduler=None,
+        scheduler,
     ):
         """Return (DSP, SSP) durations in seconds
         for step j.
         """
-
-        if scheduler is None:
-
-            return (
-                self.ds_duration,
-                self.swing_duration,
-            )
 
         ds = (
             scheduler.ds_ticks
@@ -109,24 +81,9 @@ class SwingTrajectoryGenerator:
         local_next,
         *,
         swing_height=None,
-        ds_duration=None,
-        swing_duration=None,
+        ds_duration,
+        swing_duration,
     ):
-
-        if (
-            (ds_duration is None)
-            != (swing_duration is None)
-        ):
-
-            raise ValueError(
-                "Provide DSP and SSP durations together"
-            )
-
-        if ds_duration is None:
-
-            ds_duration = self.ds_duration
-
-            swing_duration = self.swing_duration
 
         # Durations may be scalars or
         # per-environment tensors (B,).
@@ -189,7 +146,7 @@ class SwingTrajectoryGenerator:
         contact_next,
         *,
         swing_height=None,
-        scheduler=None,
+        scheduler,
     ):
 
         b = torch.arange(
@@ -204,10 +161,7 @@ class SwingTrajectoryGenerator:
             footsteps.shape[1] - 3,
         )
 
-        stance = torch.remainder(
-            j_next,
-            2,
-        )
+        stance = scheduler.stance_feet(j_next)
 
         swing = 1 - stance
 

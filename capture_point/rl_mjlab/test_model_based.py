@@ -23,10 +23,7 @@ from .robot_cfg import (
 
 from ..model_based.walk_controller import WalkConfig
 
-from ..model_based.run_common import (
-    adaptive_ramp_duration,
-    velocity_reference,
-)
+from ..model_based.velocity_preview import VelocityPreview, adaptive_ramp_duration
 
 
 # ============================================================
@@ -194,7 +191,11 @@ def run(args):
             device=env.device,
         )
 
-        command_distance = 0.0
+        # Accumulate the left-endpoint command integral without per-tick GPU sync.
+        command_distance = torch.zeros((), dtype=torch.float64, device=env.device)
+        target_velocity = torch.tensor(
+            [[args.vx, args.vy]], dtype=torch.float32, device=env.device,
+        ).expand(args.num_envs, -1)
 
         # ----------------------------------------------------
         # 5. INITIAL INFORMATION
@@ -291,28 +292,18 @@ def run(args):
 
             t = k * env.step_dt
 
-            # Same velocity profile as CPU Model-Based.
-
-            cmd_list = velocity_reference(
-                t=t,
-                vx=args.vx,
-                vy=args.vy,
+            # Same known ramp-up/hold/ramp-down preview as the CPU runner.
+            preview = VelocityPreview.from_motion(
+                target_velocity=target_velocity,
+                elapsed=target_velocity.new_full((args.num_envs,), t),
                 duration=args.duration,
                 ramp_up=ramp_duration,
                 ramp_down=ramp_duration,
             )
-
-            cmd = torch.tensor(
-                cmd_list,
-                dtype=torch.float32,
-                device=env.device,
-            ).unsqueeze(0).expand(
-                args.num_envs, -1
-            )
+            cmd = preview.velocity_at(0.0)
 
             # One Model-Based tick and 40 physics substeps.
-
-            env.step_model_based(cmd)
+            env.step_model_based(preview)
 
             output = manager.output
 
@@ -382,7 +373,7 @@ def run(args):
             )
 
             command_distance += (
-                cmd_list[0] * env.step_dt
+                cmd[0, 0].to(torch.float64) * env.step_dt
             )
 
             # ------------------------------------------------
@@ -491,7 +482,7 @@ def run(args):
 
         print(
             "Commanded X distance:",
-            command_distance,
+            command_distance.item(),
         )
 
         print("Minimum base height:")

@@ -1,7 +1,7 @@
 import torch
 
 class LIPMMPC:
-    def __init__(self, com_height, dt=0.02, horizon=80, q_zmp=1.0, q_vel=1e-3, r_jerk=1e-6, device="cpu"):
+    def __init__(self, com_height, dt=0.02, horizon=80, q_zmp=1.0, q_vel=1e-3, r_jerk=1e-6, device="cpu", *, gravity=9.81):
         # Chu kỳ điều khiển
         self.dt = dt
 
@@ -12,7 +12,7 @@ class LIPMMPC:
         self.com_height = com_height
 
         # Gia tốc trọng trường
-        self.g = 9.81
+        self.g = gravity
 
         # Trọng số của hàm chi phí MPC
         self.q_zmp = q_zmp
@@ -124,36 +124,10 @@ class LIPMMPC:
         K_z = torch.linalg.solve(H, q_zmp * Z_u.T)
         K_v = torch.linalg.solve(H, q_vel * V_u.T)
 
-        # Chuyển về float32 để sử dụng khi MPC hoạt động
-        self.K_z = K_z.to(torch.float32)
-        self.K_v = K_v.to(torch.float32)
-
-        # Lấy hàng đầu tiên để tính jerk tại chu kỳ hiện tại
-        self.K_z0 = self.K_z[0, :].clone()
-        self.K_v0 = self.K_v[0, :].clone()
-
-
-    # Tính chuỗi jerk tối ưu và trạng thái CoM dự đoán
-    def solve(self, x0, zref, vref):
-        # x0:   (B, 3) - Trạng thái CoM ban đầu
-        # zref: (B, N) - Chuỗi ZMP tham chiếu
-        # vref: (B, N) - Chuỗi vận tốc tham chiếu
-
-        # Đáp ứng tự do khi chưa áp dụng jerk
-        z_free = x0 @ self.Z_x.T
-        v_free = x0 @ self.V_x.T
-
-        # Sai lệch so với quỹ đạo tham chiếu
-        e_z = zref - z_free
-        e_v = vref - v_free
-
-        # Tính toàn bộ chuỗi jerk tối ưu
-        U = e_z @ self.K_z.T + e_v @ self.K_v.T
-
-        # Dự đoán toàn bộ trạng thái CoM trong horizon
-        X = (torch.einsum("kij,bj->bki", self.Phi, x0) + torch.einsum("kin,bn->bki", self.Gamma, U))
-
-        return U, X
+        # Only the first optimal jerk is used in the receding-horizon loop.
+        # Keep the same float64 solve and float32 runtime gains.
+        self.K_z0 = K_z[0, :].to(torch.float32).clone()
+        self.K_v0 = K_v[0, :].to(torch.float32).clone()
 
 
     # Tính jerk tối ưu đầu tiên và cập nhật trạng thái CoM

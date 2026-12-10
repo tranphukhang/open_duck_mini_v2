@@ -8,6 +8,51 @@ import math
 import torch
 
 
+# Shared velocity-ramp policy for CPU runners and batched MJLab.
+RAMP_REF_VELOCITY = 0.1
+RAMP_REF_CYCLES = 2.0
+RAMP_MIN_CYCLES = 0.5
+
+
+def adaptive_ramp_duration(delta_vx: float, delta_vy: float,
+                           period_phase: float) -> float:
+    """Scalar duration for a known horizontal velocity change."""
+    if not all(math.isfinite(v) for v in (delta_vx, delta_vy, period_phase)):
+        raise ValueError("Velocity changes and gait period must be finite")
+    if period_phase <= 0.0:
+        raise ValueError("period_phase must be positive")
+    delta = math.hypot(delta_vx, delta_vy)
+    if delta == 0.0:
+        return 0.0
+    return period_phase * max(
+        RAMP_MIN_CYCLES, RAMP_REF_CYCLES * delta / RAMP_REF_VELOCITY,
+    )
+
+
+def adaptive_ramp_duration_batch(delta_velocity, period_phase):
+    """Batched (B,2) horizontal changes -> (B,) durations; no host sync."""
+    if delta_velocity.ndim != 2 or delta_velocity.shape[1] != 2:
+        raise ValueError("delta_velocity must have shape (B,2)")
+    if not math.isfinite(period_phase) or period_phase <= 0.0:
+        raise ValueError("period_phase must be positive and finite")
+    delta = torch.linalg.vector_norm(delta_velocity, dim=-1)
+    cycles = (RAMP_REF_CYCLES * delta / RAMP_REF_VELOCITY).clamp_min(RAMP_MIN_CYCLES)
+    duration = period_phase * cycles
+    return torch.where(delta > 0.0, duration, 0.0)
+
+
+def ramp_phase(x, duration):
+    """Clamped ramp progress, including instantaneous transitions."""
+    safe = torch.where(duration > 0, duration, 1.0)
+    s = (x / safe).clamp(0.0, 1.0)
+    return torch.where(duration > 0, s, (x >= 0).to(x.dtype))
+
+
+def quintic_smoothstep(s):
+    """Quintic ramp for already clamped phase s in [0,1]."""
+    return s**3 * (10.0 + s * (-15.0 + 6.0 * s))
+
+
 class VelocityPreview:
 
     def __init__(self, base, delta, start, duration):
@@ -39,6 +84,14 @@ class VelocityPreview:
         self.duration = duration.to(base).clone()
 
         self.num_envs = base.shape[0]
+
+    def valid_rows(self):
+        """Finite profile and nonnegative durations, one flag per environment."""
+        return (torch.isfinite(self.base).all(dim=1)
+                & torch.isfinite(self.delta).all(dim=(1, 2))
+                & torch.isfinite(self.start).all(dim=1)
+                & torch.isfinite(self.duration).all(dim=1)
+                & (self.duration >= 0).all(dim=1))
 
     # ==========================================================
     # 1. CONSTANT VELOCITY PROFILE
@@ -206,30 +259,6 @@ class VelocityPreview:
     # ==========================================================
 
     @staticmethod
-    def _phase(x, duration):
-
-        safe = torch.where(
-            duration > 0,
-            duration,
-            1.0,
-        )
-
-        s = (x / safe).clamp(0.0, 1.0)
-
-        return torch.where(
-            duration > 0,
-            s,
-            (x >= 0).to(x.dtype),
-        )
-
-    @staticmethod
-    def _smoothstep(s):
-
-        return s**3 * (
-            10.0 + s * (-15.0 + 6.0 * s)
-        )
-
-    @staticmethod
     def _primitive(s):
 
         # Integral of:
@@ -255,12 +284,12 @@ class VelocityPreview:
             self._parameters(t)
         )
 
-        s = self._phase(
+        s = ramp_phase(
             t.unsqueeze(-1) - start,
             duration,
         )
 
-        sigma = self._smoothstep(s)
+        sigma = quintic_smoothstep(s)
 
         return base + (
             sigma.unsqueeze(-1) * delta
@@ -302,9 +331,9 @@ class VelocityPreview:
 
         x1 = b.unsqueeze(-1) - start
 
-        s0 = self._phase(x0, duration)
+        s0 = ramp_phase(x0, duration)
 
-        s1 = self._phase(x1, duration)
+        s1 = ramp_phase(x1, duration)
 
         # Integral inside the quintic ramp.
         ramp = duration * (

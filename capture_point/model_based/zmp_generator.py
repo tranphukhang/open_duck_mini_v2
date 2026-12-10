@@ -12,7 +12,7 @@ class ZMPGenerator:
 
     def zmp_walk(
         self, footsteps, j_base, j_future, local_future,
-        ds_duration, *, ds_condition=None,
+        ds_duration, *, ds_condition,
     ):
         b = torch.arange(
             footsteps.shape[0], device=footsteps.device
@@ -42,12 +42,6 @@ class ZMPGenerator:
             (1.0 - s[..., None]) * zmp_old
             + s[..., None] * zmp_stance
         )
-
-        if ds_condition is None:
-
-            ds_condition = (
-                local_future < ds_duration
-            )
 
         return torch.where(
             ds_condition[..., None],

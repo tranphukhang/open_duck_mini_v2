@@ -19,7 +19,7 @@ from .actuator_interface import ActuatorInterface
 from .walk_controller import WalkConfig, WalkController, JOINT_NAMES
 from .walk_plotter import WalkPlotter
 from .walk_visualizer import WalkVisualizer
-from .velocity_preview import VelocityPreview
+from .velocity_preview import VelocityPreview, adaptive_ramp_duration
 
 
 HERE = Path(__file__).resolve().parent
@@ -374,59 +374,6 @@ def initialize_simulation(
 # 2. VELOCITY REFERENCE
 # ==========================================================
 
-# Adaptive velocity ramp:
-# 0.1 m/s in two gait cycles.
-
-RAMP_REF_VELOCITY = 0.1
-RAMP_REF_CYCLES = 2.0
-RAMP_MIN_CYCLES = 0.5
-
-
-def adaptive_ramp_duration(
-    delta_vx: float,
-    delta_vy: float,
-    period_phase: float,
-) -> float:
-    """Ramp duration based on horizontal velocity change."""
-
-    if not all(
-        math.isfinite(v)
-        for v in (
-            delta_vx,
-            delta_vy,
-            period_phase,
-        )
-    ):
-
-        raise ValueError(
-            "Velocity changes and gait period must be finite"
-        )
-
-    if period_phase <= 0.0:
-
-        raise ValueError(
-            "period_phase must be positive"
-        )
-
-    delta_v = math.hypot(
-        delta_vx,
-        delta_vy,
-    )
-
-    if delta_v == 0.0:
-
-        return 0.0
-
-    return period_phase * max(
-
-        RAMP_MIN_CYCLES,
-
-        RAMP_REF_CYCLES
-        * delta_v
-        / RAMP_REF_VELOCITY,
-    )
-
-
 def resolve_ramp_durations(
     args,
     period_phase: float,
@@ -486,57 +433,6 @@ def resolve_ramp_durations(
         )
 
     return ramp_up, ramp_down
-
-
-def smoothstep5(s: float) -> float:
-    """Quintic interpolation with zero endpoint derivatives."""
-
-    s = min(
-        1.0,
-        max(0.0, float(s)),
-    )
-
-    return s**3 * (
-        10.0 + s * (-15.0 + 6.0 * s)
-    )
-
-
-def velocity_reference(
-    t: float,
-    vx: float,
-    vy: float,
-    duration: float,
-    ramp_up: float,
-    ramp_down: float,
-) -> list[float]:
-    """Horizontal velocity command at controller time t_k."""
-
-    up = (
-
-        smoothstep5(t / ramp_up)
-
-        if ramp_up > 0.0
-
-        else 1.0
-    )
-
-    down = (
-
-        smoothstep5(
-            (duration - t) / ramp_down
-        )
-
-        if ramp_down > 0.0
-
-        else 1.0
-    )
-
-    scale = up * down
-
-    return [
-        vx * scale,
-        vy * scale,
-    ]
 
 
 def runner_command_time(
