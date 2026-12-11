@@ -78,8 +78,9 @@ class WalkPlotData:
     contact_slip_speed_max: np.ndarray # (T,2), max loaded point tangent speed, m/s
     valid: np.ndarray                # (T,), controller validity flag
     cp_time: np.ndarray              # (T,), controller time before physics, s
-    cp_raw: np.ndarray               # (T,2), after CP gain, m
-    cp_deadzone: np.ndarray          # (T,2), after dead zone, m
+    cp_gain: np.ndarray              # (T,2), actual applied gains at t_k
+    cp_raw: np.ndarray               # (T,2), gain * raw DCM error, m
+    cp_deadzone: np.ndarray          # (T,2), gain * dead-zoned DCM error, m
     cp_limited: np.ndarray           # (T,2), after saturation, m
     cp_landing_offset: np.ndarray    # (T,2), stored landing minus nominal, m
     cp_adjust_allowed: np.ndarray    # (T,), update permission
@@ -540,6 +541,7 @@ class WalkPlotter:
             "contact_slip_speed_max": slip_speed,
             "valid": bool(output.valid[i].item()),
             "cp_time": float(output.cp_time[i].item()),
+            "cp_gain": self._float_array(output.cp_gain[i]),
             "cp_raw": self._float_array(output.cp_raw[i]),
             "cp_deadzone": self._float_array(output.cp_deadzone[i]),
             "cp_limited": self._float_array(output.cp_limited[i]),
@@ -764,21 +766,25 @@ class WalkPlotter:
         fig6.suptitle(f"{self.case_name} | Capture Point: Dead Zone / Saturation / Landing",
                       fontweight="bold")
         cp_t = a.cp_time
-        dz_mm = 1000.0 * self._float_array(self.controller.capture_point.step_deadzone)
+        dz_mm = 1000.0 * self._float_array(self.controller.capture_point.dcm_deadzone)
         lim_mm = 1000.0 * self._float_array(self.controller.capture_point.step_limit)
-        gain = self._float_array(self.controller.capture_point.step_gain)
         held = ~a.cp_adjust_allowed
         for j, name in enumerate("xy"):
             ax = axes6[0, j]
             ax.plot(cp_t, 1000 * a.cp_raw[:, j], linewidth=1.2, label="Raw (K_CP * e_DCM)")
-            ax.plot(cp_t, 1000 * a.cp_deadzone[:, j], "--", linewidth=1.3, label="After dead zone")
+            ax.plot(cp_t, 1000 * a.cp_deadzone[:, j], "--", linewidth=1.3,
+                    label="K_CP * D(e_DCM)")
             ax.plot(cp_t, 1000 * a.cp_limited[:, j], ":", linewidth=2.0, label="After saturation")
             if dz_mm[j] > 0:
-                ax.axhspan(-dz_mm[j], dz_mm[j], color="0.5", alpha=0.10,
-                           label="Dead zone (raw input)")
+                # The vertical axis is correction (mm), NOT DCM error.
+                # Convert the fixed DCM dead-zone using the gain at each tick.
+                raw_band_mm = a.cp_gain[:, j] * dz_mm[j]
+                ax.fill_between(cp_t, -raw_band_mm, raw_band_mm,
+                                color="0.5", alpha=0.10,
+                                label="Equivalent raw band (+/- K_CP * dz)")
             ax.axhline(lim_mm[j], color="black", linestyle="--", linewidth=0.8, label="CP limit")
             ax.axhline(-lim_mm[j], color="black", linestyle="--", linewidth=0.8, label="_nolegend_")
-            self._style_axis(ax, f"CP {name.upper()} | K={gain[j]:g}, dz={dz_mm[j]:g} mm", "Correction (mm)")
+            self._style_axis(ax, f"CP {name.upper()} | DCM dz={dz_mm[j]:g} mm", "Correction (mm)")
             ax.set_xlabel("")
 
             ax = axes6[1, j]

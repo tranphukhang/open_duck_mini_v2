@@ -57,9 +57,17 @@ class AdaptiveController:
                 RuntimeWarning,
                 stacklevel=2,
             )
+        # Old metadata uses a correction-space dead-zone. Its meaning
+        # cannot be preserved by renaming the key under adaptive CP gains.
+        if "step_deadzone" in values or "dcm_deadzone" not in values:
+            raise ValueError(
+                "Incompatible walk_config dead-zone semantics: expected "
+                "dcm_deadzone (before CP gain), not legacy step_deadzone. "
+                "Train a new policy with the updated controller and export it."
+            )
         for key in (
             "step_gain",
-            "step_deadzone",
+            "dcm_deadzone",
             "step_limit",
         ):
 

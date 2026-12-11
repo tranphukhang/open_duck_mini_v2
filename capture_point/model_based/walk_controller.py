@@ -45,7 +45,7 @@ class WalkConfig:
 
     # CP landing correction and ZMP/LIPM-MPC; no direct MPC state feedback.
     step_gain: tuple[float, float] = (0.3, 0.3)
-    step_deadzone: tuple[float, float] = (0.001, 0.001)  # m, after CP gain
+    dcm_deadzone: tuple[float, float] = (0.003, 0.003)  # m, before CP gain
     step_limit: tuple[float, float] = (0.025, 0.02)
     min_step_width: float = 0.12
     q_zmp: float = 1.0
@@ -87,7 +87,7 @@ class WalkOutput:
     # CP diagnostics at t_k (before MPC and physics), in metres.
     cp_time: torch.Tensor           # (B,), scheduler time at calculation
     cp_raw: torch.Tensor            # (B,2), K_CP * DCM error
-    cp_deadzone: torch.Tensor       # (B,2), after dead zone
+    cp_deadzone: torch.Tensor       # (B,2), gain * dead-zoned DCM error, m
     cp_limited: torch.Tensor        # (B,2), after saturation
     cp_landing_offset: torch.Tensor # (B,2), stored landing minus nominal
     cp_adjust_allowed: torch.Tensor # (B,), landing update permitted this tick
@@ -248,7 +248,7 @@ class WalkController:
         self.capture_point = CapturePoint(
             com_height=h, step_gain=self.cfg.step_gain,
             step_limit=self.cfg.step_limit,
-            step_deadzone=self.cfg.step_deadzone,
+            dcm_deadzone=self.cfg.dcm_deadzone,
             min_step_width=self.cfg.min_step_width, device=self.device,
             gravity=self.cfg.gravity,
         )
