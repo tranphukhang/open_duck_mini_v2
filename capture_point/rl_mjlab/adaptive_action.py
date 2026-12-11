@@ -24,7 +24,7 @@ CP_GAIN_MAX = (0.5, 0.5)
 
 SWING_HEIGHT_NOMINAL = 0.010
 SWING_HEIGHT_MIN = 0.007
-SWING_HEIGHT_MAX = 0.03
+SWING_HEIGHT_MAX = 0.025
 
 # Timing bounds in integer control ticks (dt = 0.02 s).
 STEP_TICKS_MIN = 8
