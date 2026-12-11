@@ -1,17 +1,17 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "checkpoint": {
     "name": "model_299.pt",
-    "run": "2026-12-10_07-28-52_451438_adaptive_cp_swing_ppo_first_half_ssp",
-    "sha256": "f16536b7567a3549e1a62cac37ca4da0aac52a61ff3f0ab0c1ad3b7480254d64"
+    "run": "2026-12-11_13-51-49_528101_adaptive_cp_swing_duration_v1",
+    "sha256": "2e574fa7307fb297f07361cac473bf41d695490d0992b44ed43a34a59688ff16"
   },
   "export_source": {
-    "commit": "3aa51b1b3e3e068e035c3d7b35f5fd3419f3553f",
-    "working_tree_dirty": false
+    "commit": "420c18fc2edb1a7c62128351524efee859301588",
+    "working_tree_dirty": true
   },
   "model": {
     "filename": "actor.onnx",
-    "sha256": "c9a7f4394510795011f759941f36bee851c2a54d482908d0fb4743bfbbba053e",
+    "sha256": "c818f972b1c36ba5c0fcf0521a7fadaf259017abec4a886d82e5e8d975d2ff59",
     "opset": 13,
     "ir_version": 7,
     "precision": "float32",
@@ -22,7 +22,7 @@
       "name": "observation",
       "shape": [
         1,
-        23
+        24
       ],
       "dtype": "float32"
     },
@@ -30,7 +30,7 @@
       "name": "action",
       "shape": [
         1,
-        3
+        4
       ],
       "dtype": "float32",
       "range": [
@@ -100,8 +100,8 @@
     {
       "name": "previous_requested_action",
       "start": 20,
-      "stop_exclusive": 23,
-      "dim": 3,
+      "stop_exclusive": 24,
+      "dim": 4,
       "unit": "unitless",
       "frame": "previous tanh action"
     }
@@ -110,28 +110,39 @@
     "order": [
       "cp_gain_x",
       "cp_gain_y",
-      "swing_height_m"
+      "swing_height_m",
+      "step_ticks"
     ],
     "lower": [
       0.05,
       0.05,
-      0.005
+      0.007,
+      8
     ],
     "upper": [
       0.5,
       0.5,
-      0.02
+      0.025,
+      12
     ],
     "nominal": [
       0.3,
       0.3,
-      0.01
+      0.01,
+      10
     ],
-    "formula": "lower + 0.5 * (action + 1) * (upper - lower)",
+    "formula": "first 3: lower + 0.5 * (action + 1) * (upper - lower); step ticks: round(nominal + 0.5 * (max - min) * action[3])",
+    "step_timing": {
+      "unit": "control_ticks",
+      "dt_s": 0.02,
+      "rounding": "nearest_ties_to_even",
+      "update": "new_step_boundary_before_footstep_planning"
+    },
     "reset_previous_action": [
       0.11111117154359818,
       0.11111117154359818,
-      -0.3333333134651184
+      -0.6666666865348816,
+      0.0
     ],
     "swing_height_update": "first half of planned SSP (0 <= swing phase < 0.5); held during second half of SSP and DSP"
   },
@@ -140,8 +151,8 @@
     "physics_dt_s": 0.0005,
     "decimation": 40,
     "vx_range_m_s": [
-      -0.2,
-      0.2
+      -0.1,
+      0.15
     ],
     "walk_config": {
       "dt": 0.02,
@@ -154,9 +165,9 @@
         0.3,
         0.3
       ],
-      "step_deadzone": [
-        0.001,
-        0.001
+      "dcm_deadzone": [
+        0.003,
+        0.003
       ],
       "step_limit": [
         0.025,
@@ -177,11 +188,14 @@
     "vx_m_s": 0.1,
     "seed": 42,
     "absolute_tolerance": 1e-05,
-    "raw_actor_max_abs": 5.960464477539062e-07,
-    "bounded_actor_max_abs": 3.5762786865234375e-07,
-    "onnx_max_abs": 4.76837158203125e-07,
-    "cp_gain_max_abs": 5.960464477539063e-08,
-    "swing_height_max_abs_m": 3.725290298461914e-09
+    "raw_actor_max_abs": 4.76837158203125e-07,
+    "bounded_actor_max_abs": 2.4586915969848633e-07,
+    "onnx_max_abs": 4.470348358154297e-07,
+    "cp_gain_max_abs": 8.940696716308594e-08,
+    "swing_height_max_abs_m": 4.6566128730773926e-09,
+    "step_ticks_max_abs": 0,
+    "numpy_mapping_samples": 109,
+    "numpy_step_ticks_max_abs": 0
   },
   "versions": {
     "torch": "2.15.0",
