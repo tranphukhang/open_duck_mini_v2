@@ -58,7 +58,9 @@ from .observations import (
 )
 
 from .rewards import (
-    tracking_lin_vel,
+    tracking_lin_vel_x,
+    tracking_lin_vel_y,
+    nominal_parameter_l2,
     action_rate_l2,
     termination_penalty,
 )
@@ -85,7 +87,7 @@ ENV_SPACING = 2.0
 # 2. VELOCITY COMMANDS
 # ==========================================================
 
-VX_RANGE = (-0.1, 0.2)
+VX_RANGE = (-0.1, 0.15)
 VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
 
@@ -125,7 +127,8 @@ CRITIC_OBS_DIM = (
 # ==========================================================
 
 # Linear velocity tracking.
-TRACKING_VEL_STD = 0.1
+TRACKING_VEL_STD_X = 0.03
+TRACKING_VEL_STD_Y = 0.10
 
 # Termination.
 MAX_BODY_TILT_DEG = 60.0
@@ -135,11 +138,14 @@ MAX_BODY_TILT_DEG = 60.0
 REWARD_WEIGHTS = {
 
     # Positive rewards.
-    "tracking_lin_vel": 1.0,
+    "tracking_lin_vel_x": 0.9,
+    "tracking_lin_vel_y": 0.1,
 
     # Penalties.
+    "flat_orientation_l2": -0.5,
+    "nominal_parameter_l2": -0.01,
     **reward_weights(0),
-    "termination_penalty": -10.0,
+    "termination_penalty": -25.0,
 }
 
 
@@ -399,33 +405,51 @@ def get_reward_cfg():
         # POSITIVE REWARDS
         # --------------------------------------------------
 
-        # 1. Linear velocity tracking.
-        "tracking_lin_vel": RewardTermCfg(
-            func=tracking_lin_vel,
-            weight=REWARD_WEIGHTS["tracking_lin_vel"],
-            params={
-                "std": TRACKING_VEL_STD,
-            },
+        # 1. Longitudinal CoM velocity tracking.
+        "tracking_lin_vel_x": RewardTermCfg(
+            func=tracking_lin_vel_x,
+            weight=REWARD_WEIGHTS["tracking_lin_vel_x"],
+            params={"std": TRACKING_VEL_STD_X},
+        ),
+
+        # 2. Lateral CoM velocity tracking.
+        "tracking_lin_vel_y": RewardTermCfg(
+            func=tracking_lin_vel_y,
+            weight=REWARD_WEIGHTS["tracking_lin_vel_y"],
+            params={"std": TRACKING_VEL_STD_Y},
         ),
 
         # --------------------------------------------------
         # PENALTIES
         # --------------------------------------------------
 
-        # 2. Action smoothness.
+        # 3. Roll/pitch stability; independent of yaw.
+        "flat_orientation_l2": RewardTermCfg(
+            func=mdp.flat_orientation_l2,
+            weight=REWARD_WEIGHTS["flat_orientation_l2"],
+            params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
+        ),
+
+        # 4. Deviation of mapped requested parameters from nominal.
+        "nominal_parameter_l2": RewardTermCfg(
+            func=nominal_parameter_l2,
+            weight=REWARD_WEIGHTS["nominal_parameter_l2"],
+        ),
+
+        # 5. Action smoothness.
         "action_rate_l2": RewardTermCfg(
             func=action_rate_l2,
             weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
 
-        # 3. Actual motor torque effort (sum of squared actuator forces).
+        # 6. Actual motor torque effort (sum of squared actuator forces).
         "joint_torques_l2": RewardTermCfg(
             func=mdp.joint_torques_l2,
             weight=REWARD_WEIGHTS["joint_torques_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 4. Failure termination.
+        # 7. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],

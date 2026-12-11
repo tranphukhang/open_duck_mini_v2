@@ -49,8 +49,8 @@ DEFAULT_NUM_ENVS = 512
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
 
 # Training terrain is configured here, not through CLI flags.
-TRAIN_TERRAIN_MODE = "mixed"
-TRAIN_TERRAIN_CURRICULUM = True
+TRAIN_TERRAIN_MODE = "flat"
+TRAIN_TERRAIN_CURRICULUM = False
 
 
 class TrainingVecEnv(RslRlVecEnvWrapper):
