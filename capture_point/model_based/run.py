@@ -1042,6 +1042,7 @@ def run(
             # ------------------------------------------
             # 2. Model-based gait controller
             # ------------------------------------------
+            mujoco.mj_forward(model, data)
 
             out = controller.step(
                 data,
