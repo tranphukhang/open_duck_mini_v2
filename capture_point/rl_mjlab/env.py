@@ -108,6 +108,10 @@ class ModelBasedEnv(ManagerBasedRlEnv):
             device=self.device,
         )
 
+        # Reference at the END of the currently prepared transition.
+        # It is frozen until the parent has evaluated its reward.
+        self.velocity_ref_next = torch.zeros_like(self.velocity_command)
+
         if not self.manual_commands:
 
             sensor = self.scene[
@@ -179,8 +183,8 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                 "Invalid Model-Based preparation state."
             )
 
-        # Keep the complete known ramp for planning, but expose
-        # only its instantaneous value to existing observations/rewards.
+        # Keep the complete known ramp for planning. Observations use
+        # its instantaneous value; reward uses its next control sample.
         if isinstance(velocity_command, VelocityPreview):
             preview = velocity_command
             if (
@@ -216,10 +220,16 @@ class ModelBasedEnv(ManagerBasedRlEnv):
             valid = torch.isfinite(cmd).all(dim=1)
             cmd = torch.where(valid[:, None], cmd, 0.0)
 
-        # Prepare first; a rejected CPU input leaves the public command
-        # buffer unchanged. The controller owns the preview snapshot.
+        # Same preview and first future sample as the MPC velocity reference.
+        # Invalid rows use the same zero-command fallback as the observation.
+        ref_next = preview.velocity_at(self.step_dt)
+        ref_next = torch.where(valid[:, None], ref_next, 0.0)
+
+        # Prepare first; a rejected CPU input leaves both buffers unchanged.
+        # The controller owns the preview snapshot.
         self.model_based_manager.prepare(preview)
         self.velocity_command.copy_(cmd)
+        self.velocity_ref_next.copy_(ref_next)
 
         self._prepared = True
 
@@ -258,6 +268,7 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         )
 
         self.velocity_command[ids] = 0.0
+        self.velocity_ref_next[ids] = 0.0
 
         term = self.action_manager.get_term(
             "adaptive_action"

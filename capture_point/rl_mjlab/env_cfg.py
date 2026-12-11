@@ -59,10 +59,8 @@ from .observations import (
 
 from .rewards import (
     tracking_lin_vel,
-    gait_contact_matching,
     action_rate_l2,
     termination_penalty,
-    cp_step_limit,
 )
 
 from .terminations import invalid_model_based
@@ -138,12 +136,10 @@ REWARD_WEIGHTS = {
 
     # Positive rewards.
     "tracking_lin_vel": 1.0,
-    "gait_contact_matching": 0.25,
 
     # Penalties.
     **reward_weights(0),
     "termination_penalty": -10.0,
-    "cp_step_limit": -0.1,
 }
 
 
@@ -412,39 +408,27 @@ def get_reward_cfg():
             },
         ),
 
-        # 2. Gait contact matching.
-        "gait_contact_matching": RewardTermCfg(
-            func=gait_contact_matching,
-            weight=REWARD_WEIGHTS["gait_contact_matching"],
-        ),
-
         # --------------------------------------------------
         # PENALTIES
         # --------------------------------------------------
 
-        # 3. Action smoothness.
+        # 2. Action smoothness.
         "action_rate_l2": RewardTermCfg(
             func=action_rate_l2,
             weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
 
-        # 4. Actual motor torque effort (sum of squared actuator forces).
+        # 3. Actual motor torque effort (sum of squared actuator forces).
         "joint_torques_l2": RewardTermCfg(
             func=mdp.joint_torques_l2,
             weight=REWARD_WEIGHTS["joint_torques_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 5. Failure termination.
+        # 4. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],
-        ),
-
-        # 6. CP correction exceeding step limits.
-        "cp_step_limit": RewardTermCfg(
-            func=cp_step_limit,
-            weight=REWARD_WEIGHTS["cp_step_limit"],
         ),
     }
 
