@@ -1,0 +1,76 @@
+--- git commit ---
+10009d905e2dd1510b618ee515fab1428cac90bb
+
+
+--- git status ---
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   MUJOCO_LOG.TXT
+	modified:   capture_point/rl_mjlab/agent_cfg.py
+	modified:   capture_point/rl_mjlab/env_cfg.py
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	logs/rsl_rl/open_duck_mini/2026-12-11_11-46-46_943638_adaptive_cp_swing_duration_v1/
+	logs/rsl_rl/open_duck_mini/2026-12-11_13-51-49_528101_adaptive_cp_swing_duration_v1/
+
+no changes added to commit (use "git add" and/or "git commit -a") 
+
+
+--- git diff ---
+diff --git a/MUJOCO_LOG.TXT b/MUJOCO_LOG.TXT
+index 5103e06..056df49 100644
+--- a/MUJOCO_LOG.TXT
++++ b/MUJOCO_LOG.TXT
+@@ -994,3 +994,21 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+ integrator: parent has 0 (default), child has 3, keeping parent value
+ cone: parent has 0 (default), child has 1, keeping parent value
+ 
++WARNING Fri Dec 11 11:46:47 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Fri Dec 11 13:32:03 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Fri Dec 11 13:51:49 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
+diff --git a/capture_point/rl_mjlab/agent_cfg.py b/capture_point/rl_mjlab/agent_cfg.py
+index 75865cb..533bc26 100644
+--- a/capture_point/rl_mjlab/agent_cfg.py
++++ b/capture_point/rl_mjlab/agent_cfg.py
+@@ -15,7 +15,7 @@ LEARNING_RATE_SCHEDULE = "adaptive"
+ GAMMA = 0.99
+ GAE_LAMBDA = 0.95
+ CLIP_PARAM = 0.2
+-ENTROPY_COEF = 0.01
++ENTROPY_COEF = 0.005
+ VALUE_LOSS_COEF = 1.0
+ USE_CLIPPED_VALUE_LOSS = True
+ NUM_LEARNING_EPOCHS = 5
+diff --git a/capture_point/rl_mjlab/env_cfg.py b/capture_point/rl_mjlab/env_cfg.py
+index b42ca74..88fa40c 100644
+--- a/capture_point/rl_mjlab/env_cfg.py
++++ b/capture_point/rl_mjlab/env_cfg.py
+@@ -145,7 +145,7 @@ REWARD_WEIGHTS = {
+     "flat_orientation_l2": -0.5,
+     "nominal_parameter_l2": -0.01,
+     **reward_weights(0),
+-    "termination_penalty": -25.0,
++    "termination_penalty": -100.0,
+ }
+ 
+ 

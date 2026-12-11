@@ -145,7 +145,7 @@ REWARD_WEIGHTS = {
     "flat_orientation_l2": -0.5,
     "nominal_parameter_l2": -0.01,
     **reward_weights(0),
-    "termination_penalty": -25.0,
+    "termination_penalty": -100.0,
 }
 
 
