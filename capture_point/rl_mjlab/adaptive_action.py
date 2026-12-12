@@ -309,6 +309,11 @@ class AdaptiveAction(ActionTerm):
             joint_ids=self._joint_ids,
         )
 
+        # MJLab calls this once per physics substep, before sim.step().
+        push = getattr(self._env, "push_disturbance", None)
+        if push is not None:
+            push.apply_substep()
+
     # ======================================================
     # RESET
     # ======================================================

@@ -26,6 +26,7 @@ from .adaptive_action import (
 from .robot_cfg import FOOT_GEOM_NAMES
 from .model_based_manager import ModelBasedManager
 from .observations import FOOT_CONTACT_SENSOR_NAME
+from .push_disturbance import RandomPushCfg, RandomPushDisturbance
 
 
 class ModelBasedEnv(ManagerBasedRlEnv):
@@ -37,6 +38,7 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         device: str,
         walk_config: WalkConfig | None = None,
         render_mode: str | None = None,
+        push_cfg: RandomPushCfg | None = None,
     ):
 
         cfg = deepcopy(cfg)
@@ -52,6 +54,10 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         )
 
         self._prepared = False
+        if self.manual_commands and push_cfg is not None:
+            raise ValueError("Random push is only enabled in policy mode")
+        self._push_cfg = push_cfg
+        self.push_disturbance = None
 
         if not self.manual_commands:
 
@@ -139,6 +145,9 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                 dtype=torch.long,
                 device=self.device,
             )
+
+        if self._push_cfg is not None:
+            self.push_disturbance = RandomPushDisturbance(self, self._push_cfg)
 
         super().load_managers()
 
@@ -260,6 +269,8 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         manager = self.model_based_manager
 
         manager.reset(env_ids=env_ids)
+        if self.push_disturbance is not None:
+            self.push_disturbance.reset(env_ids)
 
         ids = (
             slice(None)
@@ -340,6 +351,8 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         action = self._check_action(action)
 
         self._prepared = False
+        if self.push_disturbance is not None:
+            self.push_disturbance.begin_control_tick()
 
         # Parent invokes AdaptiveAction.process_actions()
         # exactly once per control tick.
@@ -354,6 +367,9 @@ class ModelBasedEnv(ManagerBasedRlEnv):
             time_outs,
             extras,
         ) = super().step(action)
+
+        if self.push_disturbance is not None:
+            self.push_disturbance.end_control_tick()
 
         if self.model_based_manager.prepared:
             raise RuntimeError(

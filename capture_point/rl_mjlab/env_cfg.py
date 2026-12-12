@@ -70,6 +70,7 @@ from .rewards import (
 
 from .terminations import invalid_model_based
 from .reward_curriculum import reward_weights
+from .push_disturbance import RandomPushCfg
 
 
 # ==========================================================
@@ -84,6 +85,16 @@ CONTROL_FREQ = 1.0 / CONTROL_DT
 
 EPISODE_LENGTH_S = 15.0
 ENV_SPACING = 2.0
+
+# Training-only external force disturbance. Nominal values match
+# model_based/run.py; each reset samples one independent pulse.
+ENABLE_RANDOM_PUSH = True
+RANDOM_PUSH_CFG = RandomPushCfg(
+    force_nominal=2.0,
+    duration_nominal=0.12,
+    randomization=0.20,
+    start_time_range=(5.0, 10.0),
+)
 
 
 # ==========================================================

@@ -26,6 +26,8 @@ from .env_cfg import (
     JOINT_NAMES,
     get_env_cfg,
     CONTROL_DT,
+    ENABLE_RANDOM_PUSH,
+    RANDOM_PUSH_CFG,
     TRACKING_VEL_STD_X,
     TRACKING_VEL_STD_Y,
     CP_VIOLATION_SCALE,
@@ -437,6 +439,7 @@ def main():
         env = ModelBasedEnv(
             cfg,
             device=DEVICE,
+            push_cfg=RANDOM_PUSH_CFG if ENABLE_RANDOM_PUSH else None,
         )
 
         validate_policy_env(env)
