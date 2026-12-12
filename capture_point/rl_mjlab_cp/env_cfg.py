@@ -160,7 +160,7 @@ REWARD_WEIGHTS = {
     # Penalties.
     "flat_orientation_l2": -0.5,
     "base_ang_vel_l2": -0.01,
-    "step_width_violation_l2": -0.02,
+    "step_width_violation_l2": -0.03,
     "cp_step_limit_violation_l2": -0.01,
     **reward_weights(0),
     "termination_penalty": -100.0,
