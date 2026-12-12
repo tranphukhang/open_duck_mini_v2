@@ -1,17 +1,17 @@
 {
   "schema_version": 3,
   "checkpoint": {
-    "name": "model_2499.pt",
-    "run": "2026-12-12_06-49-47_331606_adaptive_cp_swing_duration_v1",
-    "sha256": "0055fea51d20b71fec5f41c934bb5ff2d8d293291ae81578bd5cc03779217556"
+    "name": "model_599.pt",
+    "run": "2026-12-12_16-45-52_419486_adaptive_cp_swing_duration_v2",
+    "sha256": "0bf9afe50aa16af3934ab17217976f13b9892a5cea78528d0d1cd282d73b11c7"
   },
   "export_source": {
-    "commit": "5a714fa9f493aa45a83cfa402c7e4ce4879917c3",
+    "commit": "51fa8c0c1227690f49c653227b8cceef3f0fe0e1",
     "working_tree_dirty": true
   },
   "model": {
     "filename": "actor.onnx",
-    "sha256": "62a1d963bcaa038919fde867cd558b38743f2b466864a36280462deff11517b9",
+    "sha256": "aaf955370797ad04a72c6fb55b823f3835b2545082be4f083c640d1d78600336",
     "opset": 13,
     "ir_version": 7,
     "precision": "float32",
@@ -114,14 +114,14 @@
       "step_ticks"
     ],
     "lower": [
-      0.05,
-      0.05,
+      0,
+      0,
       0.007,
       8
     ],
     "upper": [
-      0.5,
-      0.5,
+      1,
+      1,
       0.025,
       12
     ],
@@ -139,8 +139,8 @@
       "update": "new_step_boundary_before_footstep_planning"
     },
     "reset_previous_action": [
-      0.11111117154359818,
-      0.11111117154359818,
+      -0.4000000059604645,
+      -0.4000000059604645,
       -0.6666666865348816,
       0.0
     ],
@@ -151,8 +151,8 @@
     "physics_dt_s": 0.0005,
     "decimation": 40,
     "vx_range_m_s": [
-      -0.1,
-      0.15
+      -0.2,
+      0.2
     ],
     "walk_config": {
       "dt": 0.02,
@@ -170,8 +170,8 @@
         0.003
       ],
       "step_limit": [
-        0.025,
-        0.02
+        0.03,
+        0.03
       ],
       "min_step_width": 0.12,
       "q_zmp": 1.0,
@@ -188,10 +188,10 @@
     "vx_m_s": 0.1,
     "seed": 42,
     "absolute_tolerance": 1e-05,
-    "raw_actor_max_abs": 2.384185791015625e-06,
-    "bounded_actor_max_abs": 8.642673492431641e-07,
-    "onnx_max_abs": 1.1324882507324219e-06,
-    "cp_gain_max_abs": 2.5331974029541016e-07,
+    "raw_actor_max_abs": 4.76837158203125e-07,
+    "bounded_actor_max_abs": 4.3213367462158203e-07,
+    "onnx_max_abs": 5.364418029785156e-07,
+    "cp_gain_max_abs": 2.384185791015625e-07,
     "swing_height_max_abs_m": 3.725290298461914e-09,
     "step_ticks_max_abs": 0,
     "numpy_mapping_samples": 109,
