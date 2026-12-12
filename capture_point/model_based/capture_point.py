@@ -3,7 +3,7 @@ import torch
 
 class CapturePoint:
     def __init__(self, com_height, step_gain=(0.4, 0.3),
-                 step_limit=(0.04, 0.03), min_step_width=0.12,
+                 step_limit=(0.04, 0.03), min_step_width=0.1,
                  device="cpu", *, dcm_deadzone=(0.0, 0.0), gravity=9.81):
         self.device = torch.device(device)
         self.com_height = com_height
