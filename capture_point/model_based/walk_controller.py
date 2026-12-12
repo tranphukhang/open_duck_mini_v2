@@ -91,6 +91,7 @@ class WalkOutput:
     cp_limited: torch.Tensor        # (B,2), after saturation
     cp_landing_offset: torch.Tensor # (B,2), stored landing minus nominal
     cp_adjust_allowed: torch.Tensor # (B,), landing update permitted this tick
+    cp_width_violation: torch.Tensor  # (B,), metres
 
     # Adaptive parameters used by this command. No joint-space residual.
     cp_gain: torch.Tensor          # (B,2)
@@ -571,16 +572,37 @@ class WalkController:
 
         # 4. CP correction, only while landing adjustment is still possible.
         correction_raw, correction_dz, correction = (
-            self.capture_point.compute_correction_components(dcm_error, step_gain=self.applied_cp_gain)
+            self.capture_point.compute_correction_components(
+                dcm_error,
+                step_gain=self.applied_cp_gain,
+            )
         )
         nominal = self.planner.nominal_landing
         stance_y = self.planner.feet_start[b, stance, 1]
-        corrected = self.capture_point.correct_landing(nominal, correction, stance, stance_y)
-        adjust = self.scheduler.allow_footstep_adjust(t, j_now) & gt.valid
+        corrected = self.capture_point.correct_landing(
+            nominal,
+            correction,
+            stance,
+            stance_y,
+        )
+        adjust = (
+            self.scheduler.allow_footstep_adjust(t, j_now)
+            & gt.valid
+        )
+        # Candidate landing after CP step limits,
+        # but before minimum step width constraint.
+        candidate_y = nominal[:, 1] + correction[:, 1]
+        # Minimum step width violation.
+        cp_width_violation = torch.where(
+            adjust,
+            torch.abs(corrected[:, 1] - candidate_y),
+            torch.zeros_like(candidate_y),
+        )
         self.planner.set_landing(corrected, adjust)
-        # Record the actual planner target, including width constraint and
-        # the previously held target if adjustment is no longer permitted.
-        cp_landing_offset = (self.planner.updated_landing - nominal)[:, :2].clone()
+        # Actual stored landing offset.
+        cp_landing_offset = (
+            self.planner.updated_landing - nominal
+        )[:, :2].clone()
         cp_time = t.clone()
 
         # 5. Generate horizon ZMP and update LIPM CoM at time t_(k+1).
@@ -673,6 +695,7 @@ class WalkController:
             cp_deadzone=correction_dz,
             cp_limited=correction,
             cp_landing_offset=cp_landing_offset,
+            cp_width_violation=cp_width_violation,
             cp_adjust_allowed=adjust,
             cp_gain=self.applied_cp_gain.clone(),
             swing_height=self.applied_swing_height.clone(),
