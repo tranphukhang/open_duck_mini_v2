@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 import torch
 
 from .robot_cfg import ROBOT_NAME, COM_VEL_SENSOR_NAME
-from .adaptive_action import STEP_TICKS_MIN, STEP_TICKS_MAX
 
 if TYPE_CHECKING:
     from .env import ModelBasedEnv
@@ -83,24 +82,8 @@ def cp_step_limit_violation_l2(
 
 
 # ==========================================================
-# 3. APPLIED STEP DURATION AND BASE ANGULAR VELOCITY
+# 3. BASE ANGULAR VELOCITY
 # ==========================================================
-
-def step_duration_reward(env: ModelBasedEnv) -> torch.Tensor:
-    """Prefer longer applied steps; return a reward rate in [0, 1].
-
-    Evaluate every control tick, including ticks when timing cannot change.
-    RewardManager integrates the rate using dt. Never use requested timing.
-    """
-    output = env.model_based_manager.output
-    if output is None:
-        raise RuntimeError("Missing executed Model-Based output")
-
-    ticks = output.step_ticks.float()
-    score = ((ticks - STEP_TICKS_MIN) /
-             (STEP_TICKS_MAX - STEP_TICKS_MIN)).clamp(0.0, 1.0)
-    return torch.where(output.valid.bool(), score, torch.zeros_like(score))
-
 
 def base_ang_vel_l2(env: ModelBasedEnv) -> torch.Tensor:
     """Squared body-frame angular velocity around X/Y/Z (rad/s)^2."""

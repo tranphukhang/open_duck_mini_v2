@@ -16,20 +16,19 @@ if TYPE_CHECKING:
 # 1. ACTION PARAMETERS
 # ==========================================================
 
-ACTION_DIM = 4
+ACTION_DIM = 2
 
 CP_GAIN_NOMINAL = (0.3, 0.3)
 CP_GAIN_MIN = (0, 0)
 CP_GAIN_MAX = (1, 1)
 
 SWING_HEIGHT_NOMINAL = 0.010
+# Bounds retained only for the manual fixed-height benchmark.
 SWING_HEIGHT_MIN = 0.007
 SWING_HEIGHT_MAX = 0.025
 
-# Timing bounds in integer control ticks (dt = 0.02 s).
-STEP_TICKS_MIN = 8
+# Fixed nominal timing, in control ticks (dt = 0.02 s).
 STEP_TICKS_NOMINAL = 10
-STEP_TICKS_MAX = 12
 STEP_CONTROL_DT = 0.02
 
 
@@ -42,77 +41,25 @@ def bound_action(raw_action: torch.Tensor) -> torch.Tensor:
     return torch.tanh(raw_action)
 
 
-def map_parameters(action: torch.Tensor):
-
+def map_parameters(action: torch.Tensor) -> torch.Tensor:
+    """Map the two bounded requested actions to CP gains only."""
     if action.ndim != 2 or action.shape[1] != ACTION_DIM:
-        raise ValueError("Expected action shape (B,4)")
-
+        raise ValueError("Expected action shape (B,2)")
     lower = action.new_tensor(CP_GAIN_MIN)
     upper = action.new_tensor(CP_GAIN_MAX)
-
-    gain = lower + 0.5 * (
-        action[:, :2] + 1.0
-    ) * (upper - lower)
-
-    height = SWING_HEIGHT_MIN + 0.5 * (
-        action[:, 2] + 1.0
-    ) * (
-        SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
-    )
-
-    # torch.round uses ties-to-even; deployment must use the same rule.
-    step_ticks = torch.round(
-        STEP_TICKS_NOMINAL + 0.5 * (STEP_TICKS_MAX - STEP_TICKS_MIN) * action[:, 3]
-    ).long().clamp(STEP_TICKS_MIN, STEP_TICKS_MAX)
-
-    return gain, height, step_ticks
+    return lower + 0.5 * (action + 1.0) * (upper - lower)
 
 
-def normalize_parameters(
-    gain: torch.Tensor,
-    height: torch.Tensor,
-    step_ticks=None,
-):
-
+def normalize_parameters(gain: torch.Tensor) -> torch.Tensor:
+    """Inverse linear mapping for bounded action history at reset."""
     lower = gain.new_tensor(CP_GAIN_MIN)
     upper = gain.new_tensor(CP_GAIN_MAX)
-
-    ak = 2.0 * (gain - lower) / (upper - lower) - 1.0
-
-    ah = 2.0 * (
-        height - SWING_HEIGHT_MIN
-    ) / (
-        SWING_HEIGHT_MAX - SWING_HEIGHT_MIN
-    ) - 1.0
-
-    ticks = torch.as_tensor(
-        STEP_TICKS_NOMINAL if step_ticks is None else step_ticks,
-        dtype=gain.dtype, device=gain.device,
-    ).expand_as(height)
-    at = 2.0 * (ticks - STEP_TICKS_MIN) / (STEP_TICKS_MAX - STEP_TICKS_MIN) - 1.0
-
-    return torch.cat(
-        (ak, ah[:, None], at[:, None]),
-        dim=1,
-    ).clamp(-1.0, 1.0)
+    return (2.0 * (gain - lower) / (upper - lower) - 1.0).clamp(-1.0, 1.0)
 
 
-def nominal_raw_action(reference: torch.Tensor):
-
-    batch = reference.shape[0]
-
-    gain = reference.new_tensor(
-        CP_GAIN_NOMINAL
-    ).expand(batch, 2)
-
-    height = reference.new_full(
-        (batch,),
-        SWING_HEIGHT_NOMINAL,
-    )
-
-    return torch.atanh(
-        normalize_parameters(gain, height)
-    )
+def nominal_raw_action(reference: torch.Tensor) -> torch.Tensor:
+    gain = reference.new_tensor(CP_GAIN_NOMINAL).expand(reference.shape[0], 2)
+    return torch.atanh(normalize_parameters(gain))
 
 
 # ==========================================================
@@ -277,15 +224,10 @@ class AdaptiveAction(ActionTerm):
 
         else:
 
-            gain, height, step_ticks = map_parameters(
-                self._requested_action
-            )
-
-            output = manager.step_prepared(
-                cp_gain=gain,
-                swing_height=height,
-                step_ticks=step_ticks,
-            )
+            gain = map_parameters(self._requested_action)
+            # No height or timing request: the shared controller uses its
+            # nominal swing height and retains its nominal step schedule.
+            output = manager.step_prepared(cp_gain=gain)
 
         # 5. Store applied CP gains for transition diagnostics.
         self._current_gain.copy_(
@@ -342,16 +284,7 @@ class AdaptiveAction(ActionTerm):
 
         selected_gain = self._current_gain[ids]
 
-        height = selected_gain.new_full(
-            (selected_gain.shape[0],),
-            cfg.swing_height,
-        )
-
-        normalized = normalize_parameters(
-            selected_gain,
-            height,
-            step_ticks=round(cfg.period_phase / (2.0 * cfg.dt)),
-        )
+        normalized = normalize_parameters(selected_gain)
 
         self._requested_action[ids] = normalized
 

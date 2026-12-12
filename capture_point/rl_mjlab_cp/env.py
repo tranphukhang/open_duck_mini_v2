@@ -20,7 +20,6 @@ from .adaptive_action import (
     SWING_HEIGHT_NOMINAL,
     STEP_CONTROL_DT,
     STEP_TICKS_NOMINAL,
-    STEP_TICKS_MIN,
 )
 
 from .robot_cfg import FOOT_GEOM_NAMES
@@ -83,11 +82,11 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                     or not math.isclose(self._walk_config.period_phase / 2.0,
                                         STEP_TICKS_NOMINAL * STEP_CONTROL_DT,
                                         abs_tol=1e-9, rel_tol=0)):
-                raise ValueError("Adaptive timing requires dt=0.02 s and nominal step=0.20 s")
+                raise ValueError("CP-only policy requires dt=0.02 s and fixed step=0.20 s")
             min_ticks = max(2, math.ceil(self._walk_config.horizon /
                                         (self._walk_config.num_footsteps - 3)))
-            if STEP_TICKS_MIN < min_ticks:
-                raise ValueError("Adaptive timing range exceeds the MPC footstep preview")
+            if STEP_TICKS_NOMINAL < min_ticks:
+                raise ValueError("Fixed step timing exceeds the MPC footstep preview")
 
         super().__init__(
             cfg=cfg,

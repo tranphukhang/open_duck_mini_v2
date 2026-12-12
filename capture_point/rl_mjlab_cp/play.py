@@ -380,10 +380,8 @@ def run_headless(
     timeout_count = 0
     reset_count = 0
 
-    # Separate SSP transitions from height update events.
-    swing_count = 0
-    height_update_count = 0
-    timing_update_count = 0
+    # Count valid transitions that violate the fixed baseline settings.
+    fixed_mismatch_count = 0
 
     # --------------------------------------------------
     # Evaluation loop
@@ -413,14 +411,7 @@ def run_headless(
 
         output = env.model_based_manager.output
 
-        parameters = torch.cat(
-            (
-                output.cp_gain,
-                output.swing_height[:, None],
-                output.step_ticks[:, None].float() * env.step_dt,
-            ),
-            dim=1,
-        )
+        parameters = output.cp_gain
 
         parameter_min = torch.minimum(
             parameter_min,
@@ -434,20 +425,10 @@ def run_headless(
 
         parameter_sum += parameters.sum(dim=0)
 
-        # Count planned DSP -> SSP transitions.
-
-        swing_count += int(
-            output.swing_started.sum().item()
-        )
-
-        # Count all control ticks where the swing
-        # height update is allowed.
-
-        height_update_count += int(
-            output.swing_height_update_allowed.sum().item()
-        )
-
-        timing_update_count += int(output.step_timing_update_allowed.sum().item())
+        expected_height = env.model_based_manager.config.swing_height
+        expected_ticks = round(env.model_based_manager.config.period_phase / (2.0 * env.step_dt))
+        mismatch = ((output.swing_height - expected_height).abs() > 1e-6) | (output.step_ticks != expected_ticks)
+        fixed_mismatch_count += int((mismatch & output.valid.bool()).sum().item())
 
         # Asymmetric Actor-Critic: validate both groups.
 
@@ -528,32 +509,10 @@ def run_headless(
         f"Episode timeouts: {timeout_count}"
     )
 
-    # Swing height adaptation statistics.
+    print(f"Fixed height/timing mismatch count: {fixed_mismatch_count}")
+    if fixed_mismatch_count:
+        raise RuntimeError("CP-only controller changed a fixed parameter")
 
-    print(
-        f"SSP start events: {swing_count}"
-    )
-
-    print(
-        f"Swing height update events: "
-        f"{height_update_count}"
-    )
-
-    print(
-        f"Height update allowed ratio: "
-        f"{height_update_count / (num_steps * NUM_ENVS):.4f}"
-    )
-
-    if swing_count > 0:
-
-        print(
-            f"Height updates per SSP: "
-            f"{height_update_count / swing_count:.4f}"
-        )
-
-    print(f"Timing commits: {timing_update_count}")
-    # These parameter means are over control ticks, unlike the per-step
-    # boundary-weighted timing mean in train.py.
     pmean = parameter_sum / (
         num_steps * NUM_ENVS
     )
@@ -562,8 +521,6 @@ def run_headless(
         (
             "Kx",
             "Ky",
-            "Swing height (m)",
-            "Step duration (s)",
         )
     ):
 

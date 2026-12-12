@@ -20,7 +20,7 @@ from .terrain_curriculum import (
 
 from .reward_curriculum import apply_reward_weights
 from .rewards import cp_constraint_violations
-from .adaptive_action import STEP_TICKS_MIN, STEP_TICKS_NOMINAL, STEP_TICKS_MAX
+from .adaptive_action import STEP_TICKS_NOMINAL, STEP_CONTROL_DT
 
 from .env_cfg import (
     JOINT_NAMES,
@@ -39,8 +39,6 @@ from .env_cfg import (
     CP_GAIN_MIN,
     CP_GAIN_MAX,
     CP_GAIN_NOMINAL,
-    SWING_HEIGHT_MIN,
-    SWING_HEIGHT_MAX,
     SWING_HEIGHT_NOMINAL,
 )
 
@@ -97,7 +95,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.step_limit = torch.as_tensor(
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
-        self.sums = torch.zeros(21, device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(13, device=self.device, dtype=torch.float32)
         self._apply_schedule()
         # Restore schedule before initial resumed episodes and observations.
         if resume:
@@ -109,14 +107,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         if self.clock is None:
             return super().step(actions)
         env = self.unwrapped
-        mixed = TRAIN_TERRAIN_MODE == "mixed"
-        # Snapshot terrain BEFORE auto-reset so the executed tick is classified
-        # by its original terrain, not by the next episode's terrain.
-        if mixed:
-            rough = env.scene.terrain.terrain_types == 1
-        else:
-            rough = torch.full((env.num_envs,), TRAIN_TERRAIN_MODE == "rough",
-                               device=self.device, dtype=torch.bool)
         result = super().step(actions)
         output = env.model_based_manager.output
         if output is None:
@@ -125,10 +115,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         action_l2 = rates[:, self.action_idx] / self.weights["action_rate_l2"]
         torque_l2 = rates[:, self.torque_idx] / self.weights["joint_torques_l2"]
         ang_vel_l2 = rates[:, self.ang_vel_idx] / REWARD_WEIGHTS["base_ang_vel_l2"]
-        eligible = output.swing_height_update_allowed.bool() & output.valid.bool()
-        h = output.swing_height * 1000.0
-        flat_h = eligible & ~rough
-        rough_h = eligible & rough
         cp, width_violation, cp_excess = cp_constraint_violations(output)
         # Both means include zero-violation eligible ticks. CP magnitude is
         # the Euclidean norm of excess correction (not RMS over axes).
@@ -138,25 +124,15 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         width_violated = cp & (width_violation > 1e-6)
         cp_violated = cp & (cp_excess.abs() > 1e-6).any(dim=1)
         saturated = (output.cp_limited.abs() >= self.step_limit - 1e-6).any(dim=1)
-        # Count each valid committed step once; do not bias the mean
-        # towards longer steps just because they occupy more ticks.
-        timing = output.step_timing_update_allowed.bool() & output.valid.bool()
-        step_ms = output.step_ticks.float() * env.step_dt * 1000.0
-        # All statistics use the executed tick, including done rows. For height
-        # and CP statistics omit invalid controller outputs and inactive ticks.
+        valid = output.valid.bool()
         self.sums += torch.stack((
             output.cp_gain[:, 0].sum(), output.cp_gain[:, 1].sum(),
-            torch.where(flat_h, h, 0.0).sum(), flat_h.float().sum(),
-            torch.where(rough_h, h, 0.0).sum(), rough_h.float().sum(),
             (cp & saturated).float().sum(), cp.float().sum(),
-            action_l2.sum(), torque_l2.sum(),
-            torch.where(eligible, h, 0.0).sum(), eligible.float().sum(),
-            torch.where(timing, step_ms, 0.0).sum(), timing.float().sum(),
-            (timing & (output.step_ticks == STEP_TICKS_MIN)).float().sum(),
-            (timing & (output.step_ticks == STEP_TICKS_MAX)).float().sum(),
+            action_l2.sum(), torque_l2.sum(), ang_vel_l2.sum(),
             width_mm.sum(), width_violated.float().sum(),
             cp_excess_mm.sum(), cp_violated.float().sum(),
-            ang_vel_l2.sum(),
+            (valid & ((output.swing_height - SWING_HEIGHT_NOMINAL).abs() > 1e-6)).float().sum(),
+            (valid & (output.step_ticks != STEP_TICKS_NOMINAL)).float().sum(),
         ))
         completed = self.clock.advance()
         if completed is not None:
@@ -172,28 +148,23 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         logs = {
             "Adaptive/mean_gain_x": a[0] / n,
             "Adaptive/mean_gain_y": a[1] / n,
-            "Action/rate_l2": a[8] / n,
-            "Adaptive/base_ang_vel_rms_rad_s": max(0.0, a[20] / (3 * n)) ** 0.5,
-            "Adaptive/step_timing_update_ratio": a[13] / n,
-            "Actuator/torque_rms_nm": max(0.0, a[9] / (n * len(JOINT_NAMES))) ** 0.5,
+            "Action/rate_l2": a[4] / n,
+            "Adaptive/base_ang_vel_rms_rad_s": max(0.0, a[6] / (3 * n)) ** 0.5,
+            "Actuator/torque_rms_nm": max(0.0, a[5] / (n * len(JOINT_NAMES))) ** 0.5,
             "Curriculum/action_rate_weight": self.weights["action_rate_l2"],
             "Curriculum/joint_torque_weight": self.weights["joint_torques_l2"],
+            "Fixed/swing_height_mismatch_ratio": a[11] / n,
+            "Fixed/step_ticks_mismatch_ratio": a[12] / n,
         }
-        for name, numerator, denominator in (
-            ("Adaptive/swing_height_mm", a[10], a[11]),
-            ("Adaptive/swing_height_flat_mm", a[2], a[3]),
-            ("Adaptive/swing_height_rough_mm", a[4], a[5]),
-            ("CapturePoint/saturation_ratio", a[6], a[7]),
-            ("Adaptive/step_duration_ms", a[12], a[13]),
-            ("Adaptive/step_min_ratio", a[14], a[13]),
-            ("Adaptive/step_max_ratio", a[15], a[13]),
-            ("Adaptive/width_violation_mean_mm", a[16], a[7]),
-            ("Adaptive/width_violation_ratio", a[17], a[7]),
-            ("Adaptive/cp_step_limit_violation_mean_mm", a[18], a[7]),
-            ("Adaptive/cp_step_limit_violation_ratio", a[19], a[7]),
+        for name, numerator in (
+            ("CapturePoint/saturation_ratio", a[2]),
+            ("Adaptive/width_violation_mean_mm", a[7]),
+            ("Adaptive/width_violation_ratio", a[8]),
+            ("Adaptive/cp_step_limit_violation_mean_mm", a[9]),
+            ("Adaptive/cp_step_limit_violation_ratio", a[10]),
         ):
-            if denominator > 0:
-                logs[name] = numerator / denominator
+            if a[3] > 0:
+                logs[name] = numerator / a[3]
         if TRAIN_TERRAIN_MODE == "mixed":
             # The clock has advanced; use the iteration just completed.
             logs["Curriculum/rough_probability"] = (
@@ -208,7 +179,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
 def parse_args():
 
     parser = argparse.ArgumentParser(
-        description="Train Model-Based + Adaptive CP/Swing/Timing PPO."
+        description="Train Model-Based + Adaptive CP PPO (2 actions)."
     )
 
     parser.add_argument(
@@ -352,8 +323,6 @@ def main():
 
     print("Observation mode: Asymmetric Actor-Critic")
     print(f"Velocity tracking sigma (m/s): X={TRACKING_VEL_STD_X}, Y={TRACKING_VEL_STD_Y}")
-    print(f"Applied step duration reward: ticks={STEP_TICKS_MIN}..{STEP_TICKS_MAX}; "
-          f"weight={REWARD_WEIGHTS['step_duration_reward']}")
     print(f"Body angular velocity XYZ L2 weight={REWARD_WEIGHTS['base_ang_vel_l2']}")
     print(f"CP constraint violation scale (m): {CP_VIOLATION_SCALE}; "
           f"width weight={REWARD_WEIGHTS['step_width_violation_l2']}, "
@@ -371,12 +340,12 @@ def main():
 
     print(
         f"Actions: {ACTION_DIM} | "
-        "Gaussian -> tanh -> linear mapping (timing rounded to ticks)"
+        "Gaussian -> tanh -> linear CP gain mapping"
     )
 
     print(
         "Rate penalty: squared change of requested actions "
-        "(all 4 actions after tanh)"
+        "(both CP gain actions after tanh)"
     )
 
     print(
@@ -391,23 +360,8 @@ def main():
         f"min={CP_GAIN_MIN}, max={CP_GAIN_MAX}"
     )
 
-    print(
-        f"Swing height (m): "
-        f"baseline/reset={SWING_HEIGHT_NOMINAL}, "
-        f"min={SWING_HEIGHT_MIN}, "
-        f"max={SWING_HEIGHT_MAX}"
-    )
-
-    print(
-        f"Step timing (ticks): min={STEP_TICKS_MIN}, nominal={STEP_TICKS_NOMINAL}, "
-        f"max={STEP_TICKS_MAX}; update only at the new step boundary"
-    )
-
-    print(
-        "Height update: first half of planned SSP "
-        "(0 <= swing phase < 0.5); "
-        "held during second half of SSP and DSP"
-    )
+    print(f"Fixed swing height (m): {SWING_HEIGHT_NOMINAL}")
+    print(f"Fixed step duration (s): {STEP_TICKS_NOMINAL * STEP_CONTROL_DT}")
 
     print(
         f"Rollout: {agent.num_steps_per_env}"

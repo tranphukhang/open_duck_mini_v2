@@ -60,7 +60,6 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel_x,
     tracking_lin_vel_y,
-    step_duration_reward,
     base_ang_vel_l2,
     step_width_violation_l2,
     cp_step_limit_violation_l2,
@@ -126,7 +125,7 @@ OBS_DIM = (
     + 3               # Projected gravity
     + 6               # Actual foot positions
     + 2               # Gait phase
-    + ACTION_DIM      # Previous requested action (4)
+    + ACTION_DIM      # Previous requested action (2)
 )
 
 CRITIC_OBS_DIM = (
@@ -157,7 +156,6 @@ REWARD_WEIGHTS = {
     # Positive rewards.
     "tracking_lin_vel_x": 0.5,
     "tracking_lin_vel_y": 0.1,
-    "step_duration_reward": 0.02,
 
     # Penalties.
     "flat_orientation_l2": -0.5,
@@ -367,7 +365,7 @@ def get_observation_terms():
             func=gait_phase,
         ),
 
-        # 8. Previous requested action: 4D.
+        # 8. Previous requested action: 2D.
         "previous_requested_action": ObservationTermCfg(
             func=previous_requested_action,
         ),
@@ -397,14 +395,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 24D.
+        # Actor: 22D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 28D.
+        # Critic: 26D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
@@ -437,12 +435,6 @@ def get_reward_cfg():
             func=tracking_lin_vel_y,
             weight=REWARD_WEIGHTS["tracking_lin_vel_y"],
             params={"std": TRACKING_VEL_STD_Y},
-        ),
-
-        # 3. Prefer longer applied steps (reward rate, every control tick).
-        "step_duration_reward": RewardTermCfg(
-            func=step_duration_reward,
-            weight=REWARD_WEIGHTS["step_duration_reward"],
         ),
 
         # --------------------------------------------------
