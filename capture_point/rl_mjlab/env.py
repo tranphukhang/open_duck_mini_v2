@@ -26,7 +26,6 @@ from .adaptive_action import (
 from .robot_cfg import FOOT_GEOM_NAMES
 from .model_based_manager import ModelBasedManager
 from .observations import FOOT_CONTACT_SENSOR_NAME
-from .rewards import AdaptiveAirTimeTracker
 
 
 class ModelBasedEnv(ManagerBasedRlEnv):
@@ -140,11 +139,6 @@ class ModelBasedEnv(ManagerBasedRlEnv):
                 dtype=torch.long,
                 device=self.device,
             )
-
-        # Allocate before RewardManager initialization. Only policy mode has
-        # a contact sensor and an air-time reward.
-        if not self.manual_commands:
-            self.air_time_tracker = AdaptiveAirTimeTracker(self.num_envs, self.device)
 
         super().load_managers()
 
@@ -266,8 +260,6 @@ class ModelBasedEnv(ManagerBasedRlEnv):
         manager = self.model_based_manager
 
         manager.reset(env_ids=env_ids)
-        if not self.manual_commands:
-            self.air_time_tracker.reset(env_ids)
 
         ids = (
             slice(None)

@@ -29,8 +29,6 @@ from .env_cfg import (
     TRACKING_VEL_STD_X,
     TRACKING_VEL_STD_Y,
     CP_VIOLATION_SCALE,
-    FEET_AIR_TIME_MIN,
-    FEET_AIR_TIME_MAX,
     REWARD_WEIGHTS,
     VX_RANGE,
     OBS_DIM,
@@ -97,7 +95,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.step_limit = torch.as_tensor(
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
-        self.sums = torch.zeros(24, device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(21, device=self.device, dtype=torch.float32)
         self._apply_schedule()
         # Restore schedule before initial resumed episodes and observations.
         if resume:
@@ -125,7 +123,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         action_l2 = rates[:, self.action_idx] / self.weights["action_rate_l2"]
         torque_l2 = rates[:, self.torque_idx] / self.weights["joint_torques_l2"]
         ang_vel_l2 = rates[:, self.ang_vel_idx] / REWARD_WEIGHTS["base_ang_vel_l2"]
-        air = env.air_time_tracker  # executed reward tick, before next observation
         eligible = output.swing_height_update_allowed.bool() & output.valid.bool()
         h = output.swing_height * 1000.0
         flat_h = eligible & ~rough
@@ -157,9 +154,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             (timing & (output.step_ticks == STEP_TICKS_MAX)).float().sum(),
             width_mm.sum(), width_violated.float().sum(),
             cp_excess_mm.sum(), cp_violated.float().sum(),
-            (air.last_air_s * 1000.0).sum(),
-            (air.last_ref_s * 1000.0).sum(),
-            air.last_landed.float().sum(), ang_vel_l2.sum(),
+            ang_vel_l2.sum(),
         ))
         completed = self.clock.advance()
         if completed is not None:
@@ -176,8 +171,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             "Adaptive/mean_gain_x": a[0] / n,
             "Adaptive/mean_gain_y": a[1] / n,
             "Action/rate_l2": a[8] / n,
-            "Adaptive/feet_air_touchdown_count": a[22],
-            "Adaptive/base_ang_vel_rms_rad_s": max(0.0, a[23] / (3 * n)) ** 0.5,
+            "Adaptive/base_ang_vel_rms_rad_s": max(0.0, a[20] / (3 * n)) ** 0.5,
             "Adaptive/step_timing_update_ratio": a[13] / n,
             "Actuator/torque_rms_nm": max(0.0, a[9] / (n * len(JOINT_NAMES))) ** 0.5,
             "Curriculum/action_rate_weight": self.weights["action_rate_l2"],
@@ -195,8 +189,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             ("Adaptive/width_violation_ratio", a[17], a[7]),
             ("Adaptive/cp_step_limit_violation_mean_mm", a[18], a[7]),
             ("Adaptive/cp_step_limit_violation_ratio", a[19], a[7]),
-            ("Adaptive/feet_air_time_ms", a[20], a[22]),
-            ("Adaptive/feet_air_time_ref_ms", a[21], a[22]),
         ):
             if denominator > 0:
                 logs[name] = numerator / denominator
@@ -358,8 +350,8 @@ def main():
 
     print("Observation mode: Asymmetric Actor-Critic")
     print(f"Velocity tracking sigma (m/s): X={TRACKING_VEL_STD_X}, Y={TRACKING_VEL_STD_Y}")
-    print(f"Adaptive feet air time (s): min={FEET_AIR_TIME_MIN}, max={FEET_AIR_TIME_MAX}; "
-          f"weight={REWARD_WEIGHTS['adaptive_feet_air_time']}")
+    print(f"Applied step duration reward: ticks={STEP_TICKS_MIN}..{STEP_TICKS_MAX}; "
+          f"weight={REWARD_WEIGHTS['step_duration_reward']}")
     print(f"Body angular velocity XYZ L2 weight={REWARD_WEIGHTS['base_ang_vel_l2']}")
     print(f"CP constraint violation scale (m): {CP_VIOLATION_SCALE}; "
           f"width weight={REWARD_WEIGHTS['step_width_violation_l2']}, "

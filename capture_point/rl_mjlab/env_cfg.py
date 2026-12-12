@@ -60,7 +60,7 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel_x,
     tracking_lin_vel_y,
-    adaptive_feet_air_time,
+    step_duration_reward,
     base_ang_vel_l2,
     step_width_violation_l2,
     cp_step_limit_violation_l2,
@@ -136,10 +136,6 @@ TRACKING_VEL_STD_Y = 0.10
 # Normalize CP constraint violations in metres.
 CP_VIOLATION_SCALE = 0.01
 
-# Fixed thresholds (s), not rescaled independently for each step duration.
-FEET_AIR_TIME_MIN = 0.12
-FEET_AIR_TIME_MAX = 0.20
-
 # Termination.
 MAX_BODY_TILT_DEG = 60.0
 
@@ -150,7 +146,7 @@ REWARD_WEIGHTS = {
     # Positive rewards.
     "tracking_lin_vel_x": 0.9,
     "tracking_lin_vel_y": 0.1,
-    "adaptive_feet_air_time": 0.005,
+    "step_duration_reward": 0.02,
 
     # Penalties.
     "flat_orientation_l2": -0.5,
@@ -432,11 +428,10 @@ def get_reward_cfg():
             params={"std": TRACKING_VEL_STD_Y},
         ),
 
-        # 3. Measured swing air time; reward once at touchdown.
-        "adaptive_feet_air_time": RewardTermCfg(
-            func=adaptive_feet_air_time,
-            weight=REWARD_WEIGHTS["adaptive_feet_air_time"],
-            params={"min_air": FEET_AIR_TIME_MIN, "max_air": FEET_AIR_TIME_MAX},
+        # 3. Prefer longer applied steps (reward rate, every control tick).
+        "step_duration_reward": RewardTermCfg(
+            func=step_duration_reward,
+            weight=REWARD_WEIGHTS["step_duration_reward"],
         ),
 
         # --------------------------------------------------
