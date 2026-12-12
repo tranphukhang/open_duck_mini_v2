@@ -60,7 +60,6 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel_x,
     tracking_lin_vel_y,
-    nominal_parameter_l2,
     action_rate_l2,
     termination_penalty,
 )
@@ -143,7 +142,6 @@ REWARD_WEIGHTS = {
 
     # Penalties.
     "flat_orientation_l2": -0.5,
-    "nominal_parameter_l2": -0.01,
     **reward_weights(0),
     "termination_penalty": -100.0,
 }
@@ -428,12 +426,6 @@ def get_reward_cfg():
             func=mdp.flat_orientation_l2,
             weight=REWARD_WEIGHTS["flat_orientation_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
-        ),
-
-        # 4. Deviation of mapped requested parameters from nominal.
-        "nominal_parameter_l2": RewardTermCfg(
-            func=nominal_parameter_l2,
-            weight=REWARD_WEIGHTS["nominal_parameter_l2"],
         ),
 
         # 5. Action smoothness.
