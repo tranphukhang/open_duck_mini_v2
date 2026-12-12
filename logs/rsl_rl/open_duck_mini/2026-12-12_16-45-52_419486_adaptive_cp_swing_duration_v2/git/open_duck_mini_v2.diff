@@ -1,0 +1,49 @@
+--- git commit ---
+4466eeb5f620d8c1c3a4a5b15d5e24115b3abb99
+
+
+--- git status ---
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   MUJOCO_LOG.TXT
+	modified:   capture_point/rl_mjlab/agent_cfg.py
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	logs/rsl_rl/open_duck_mini/2026-12-12_16-45-52_419486_adaptive_cp_swing_duration_v2/
+
+no changes added to commit (use "git add" and/or "git commit -a") 
+
+
+--- git diff ---
+diff --git a/MUJOCO_LOG.TXT b/MUJOCO_LOG.TXT
+index da0e547..1e25563 100644
+--- a/MUJOCO_LOG.TXT
++++ b/MUJOCO_LOG.TXT
+@@ -1042,3 +1042,9 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+ integrator: parent has 0 (default), child has 3, keeping parent value
+ cone: parent has 0 (default), child has 1, keeping parent value
+ 
++WARNING Sat Dec 12 16:45:52 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
+diff --git a/capture_point/rl_mjlab/agent_cfg.py b/capture_point/rl_mjlab/agent_cfg.py
+index 533bc26..72a0da4 100644
+--- a/capture_point/rl_mjlab/agent_cfg.py
++++ b/capture_point/rl_mjlab/agent_cfg.py
+@@ -29,7 +29,7 @@ NUM_STEPS_PER_ENV = 96
+ MAX_ITERATIONS = 300
+ SAVE_INTERVAL = 50
+ EXPERIMENT_NAME = "open_duck_mini"
+-RUN_NAME = "adaptive_cp_swing_duration_v1"
++RUN_NAME = "adaptive_cp_swing_duration_v2"
+ 
+ 
+ def get_actor_cfg():
