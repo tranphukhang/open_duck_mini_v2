@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 def tracking_lin_vel_x(
     env: ModelBasedEnv,
-    std: float = 0.03,
+    std: float = 0.05,
 ) -> torch.Tensor:
     """Track world-X CoM velocity at the end of the executed transition."""
     actual = env.scene[f"{ROBOT_NAME}/{COM_VEL_SENSOR_NAME}"].data[:, 0]
@@ -32,6 +32,54 @@ def tracking_lin_vel_y(
     actual = env.scene[f"{ROBOT_NAME}/{COM_VEL_SENSOR_NAME}"].data[:, 1]
     error = env.velocity_ref_next[:, 1] - actual
     return torch.exp(-error.square() / std**2)
+
+# ==========================================================
+# 2. CAPTURE POINT CONSTRAINT VIOLATIONS
+# ==========================================================
+
+def cp_constraint_violations(output):
+    """Return eligible mask, width violation (B,), CP excess (B,2), in m.
+
+    Use the executed controller tick, not the next prepared observation.
+    CP excess is measured after the dead-zone and before step saturation.
+    Width violation is measured after step saturation and before width clamp.
+    """
+    if output is None:
+        raise RuntimeError("Missing executed Model-Based output")
+
+    eligible = output.cp_adjust_allowed.bool() & output.valid.bool()
+    width = torch.where(
+        eligible, output.cp_width_violation,
+        torch.zeros_like(output.cp_width_violation),
+    )
+    excess = output.cp_deadzone - output.cp_limited
+    excess = torch.where(
+        eligible[:, None], excess, torch.zeros_like(excess),
+    )
+    return eligible, width, excess
+
+
+def step_width_violation_l2(
+    env: ModelBasedEnv,
+    scale: float = 0.01,
+) -> torch.Tensor:
+    """Squared normalized pre-clamp width violation; nonnegative cost."""
+    if scale <= 0.0:
+        raise ValueError("scale must be positive")
+    _, width, _ = cp_constraint_violations(env.model_based_manager.output)
+    return (width / scale).square()
+
+
+def cp_step_limit_violation_l2(
+    env: ModelBasedEnv,
+    scale: float = 0.01,
+) -> torch.Tensor:
+    """Sum of squared normalized excess CP corrections in X and Y."""
+    if scale <= 0.0:
+        raise ValueError("scale must be positive")
+    _, _, excess = cp_constraint_violations(env.model_based_manager.output)
+    return (excess / scale).square().sum(dim=-1)
+
 
 # ==========================================================
 # 3. ACTION SMOOTHNESS

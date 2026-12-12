@@ -60,6 +60,8 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel_x,
     tracking_lin_vel_y,
+    step_width_violation_l2,
+    cp_step_limit_violation_l2,
     action_rate_l2,
     termination_penalty,
 )
@@ -126,8 +128,11 @@ CRITIC_OBS_DIM = (
 # ==========================================================
 
 # Linear velocity tracking.
-TRACKING_VEL_STD_X = 0.03
+TRACKING_VEL_STD_X = 0.05
 TRACKING_VEL_STD_Y = 0.10
+
+# Normalize CP constraint violations in metres.
+CP_VIOLATION_SCALE = 0.01
 
 # Termination.
 MAX_BODY_TILT_DEG = 60.0
@@ -142,6 +147,8 @@ REWARD_WEIGHTS = {
 
     # Penalties.
     "flat_orientation_l2": -0.5,
+    "step_width_violation_l2": -0.02,
+    "cp_step_limit_violation_l2": -0.01,
     **reward_weights(0),
     "termination_penalty": -100.0,
 }
@@ -428,20 +435,34 @@ def get_reward_cfg():
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 5. Action smoothness.
+        # 4. Minimum step width constraint violation (before hard clamp).
+        "step_width_violation_l2": RewardTermCfg(
+            func=step_width_violation_l2,
+            weight=REWARD_WEIGHTS["step_width_violation_l2"],
+            params={"scale": CP_VIOLATION_SCALE},
+        ),
+
+        # 5. CP step limit violation (before saturation).
+        "cp_step_limit_violation_l2": RewardTermCfg(
+            func=cp_step_limit_violation_l2,
+            weight=REWARD_WEIGHTS["cp_step_limit_violation_l2"],
+            params={"scale": CP_VIOLATION_SCALE},
+        ),
+
+        # 6. Action smoothness.
         "action_rate_l2": RewardTermCfg(
             func=action_rate_l2,
             weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
 
-        # 6. Actual motor torque effort (sum of squared actuator forces).
+        # 7. Actual motor torque effort (sum of squared actuator forces).
         "joint_torques_l2": RewardTermCfg(
             func=mdp.joint_torques_l2,
             weight=REWARD_WEIGHTS["joint_torques_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 7. Failure termination.
+        # 8. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],

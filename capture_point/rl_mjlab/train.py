@@ -19,12 +19,17 @@ from .terrain_curriculum import (
 )
 
 from .reward_curriculum import apply_reward_weights
+from .rewards import cp_constraint_violations
 from .adaptive_action import STEP_TICKS_MIN, STEP_TICKS_NOMINAL, STEP_TICKS_MAX
 
 from .env_cfg import (
     JOINT_NAMES,
     get_env_cfg,
     CONTROL_DT,
+    TRACKING_VEL_STD_X,
+    TRACKING_VEL_STD_Y,
+    CP_VIOLATION_SCALE,
+    REWARD_WEIGHTS,
     VX_RANGE,
     OBS_DIM,
     CRITIC_OBS_DIM,
@@ -89,7 +94,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.step_limit = torch.as_tensor(
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
-        self.sums = torch.zeros(16, device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(20, device=self.device, dtype=torch.float32)
         self._apply_schedule()
         # Restore schedule before initial resumed episodes and observations.
         if resume:
@@ -120,7 +125,14 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         h = output.swing_height * 1000.0
         flat_h = eligible & ~rough
         rough_h = eligible & rough
-        cp = output.cp_adjust_allowed.bool() & output.valid.bool()
+        cp, width_violation, cp_excess = cp_constraint_violations(output)
+        # Both means include zero-violation eligible ticks. CP magnitude is
+        # the Euclidean norm of excess correction (not RMS over axes).
+        width_mm = width_violation * 1000.0
+        cp_excess_mm = torch.linalg.vector_norm(cp_excess, dim=1) * 1000.0
+        # Ignore sub-micrometre numerical differences in event counts only.
+        width_violated = cp & (width_violation > 1e-6)
+        cp_violated = cp & (cp_excess.abs() > 1e-6).any(dim=1)
         saturated = (output.cp_limited.abs() >= self.step_limit - 1e-6).any(dim=1)
         # Count each valid committed step once; do not bias the mean
         # towards longer steps just because they occupy more ticks.
@@ -138,6 +150,8 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             torch.where(timing, step_ms, 0.0).sum(), timing.float().sum(),
             (timing & (output.step_ticks == STEP_TICKS_MIN)).float().sum(),
             (timing & (output.step_ticks == STEP_TICKS_MAX)).float().sum(),
+            width_mm.sum(), width_violated.float().sum(),
+            cp_excess_mm.sum(), cp_violated.float().sum(),
         ))
         completed = self.clock.advance()
         if completed is not None:
@@ -167,6 +181,10 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             ("Adaptive/step_duration_ms", a[12], a[13]),
             ("Adaptive/step_min_ratio", a[14], a[13]),
             ("Adaptive/step_max_ratio", a[15], a[13]),
+            ("Adaptive/width_violation_mean_mm", a[16], a[7]),
+            ("Adaptive/width_violation_ratio", a[17], a[7]),
+            ("Adaptive/cp_step_limit_violation_mean_mm", a[18], a[7]),
+            ("Adaptive/cp_step_limit_violation_ratio", a[19], a[7]),
         ):
             if denominator > 0:
                 logs[name] = numerator / denominator
@@ -327,6 +345,10 @@ def main():
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 
     print("Observation mode: Asymmetric Actor-Critic")
+    print(f"Velocity tracking sigma (m/s): X={TRACKING_VEL_STD_X}, Y={TRACKING_VEL_STD_Y}")
+    print(f"CP constraint violation scale (m): {CP_VIOLATION_SCALE}; "
+          f"width weight={REWARD_WEIGHTS['step_width_violation_l2']}, "
+          f"step limit weight={REWARD_WEIGHTS['cp_step_limit_violation_l2']}")
 
     print(
         f"Actor hidden layers: "
