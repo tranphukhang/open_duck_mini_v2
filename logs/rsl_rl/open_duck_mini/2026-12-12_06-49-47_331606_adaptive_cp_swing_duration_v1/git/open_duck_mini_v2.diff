@@ -1,0 +1,88 @@
+--- git commit ---
+781b31c17d6f5e1b6c071c270ce38c30be8dd2a2
+
+
+--- git status ---
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   .vscode/settings.json
+	modified:   MUJOCO_LOG.TXT
+	modified:   capture_point/rl_mjlab/reward_curriculum.py
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	logs/rsl_rl/open_duck_mini/2026-12-11_22-02-21_141259_adaptive_cp_swing_duration_v1/
+	logs/rsl_rl/open_duck_mini/2026-12-12_06-49-47_331606_adaptive_cp_swing_duration_v1/
+
+no changes added to commit (use "git add" and/or "git commit -a") 
+
+
+--- git diff ---
+diff --git a/.vscode/settings.json b/.vscode/settings.json
+index 094f5a5..0cd4ac8 100644
+--- a/.vscode/settings.json
++++ b/.vscode/settings.json
+@@ -18,5 +18,12 @@
+     "python.analysis.useLibraryCodeForTypes": true,
+ 
+     "python-envs.defaultEnvManager": "ms-python.python:conda",
+-    "python-envs.defaultPackageManager": "ms-python.python:conda"
++    "python-envs.defaultPackageManager": "ms-python.python:conda",
++    "python-envs.pythonProjects": [
++        {
++            "path": "mpc_srbd",
++            "envManager": "ms-python.python:conda",
++            "packageManager": "ms-python.python:conda"
++        }
++    ]
+ }
+\ No newline at end of file
+diff --git a/MUJOCO_LOG.TXT b/MUJOCO_LOG.TXT
+index 20a7f57..30f4c6a 100644
+--- a/MUJOCO_LOG.TXT
++++ b/MUJOCO_LOG.TXT
+@@ -1018,3 +1018,21 @@ tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
+ integrator: parent has 0 (default), child has 3, keeping parent value
+ cone: parent has 0 (default), child has 1, keeping parent value
+ 
++WARNING Fri Dec 11 22:02:21 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Sat Dec 12 06:46:52 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
++WARNING Sat Dec 12 06:49:47 2026: Attach conflict when attaching 'open_duck_mini_v6' to 'mjlab scene', policy is 'warning'
++timestep: parent has 0.002 (default), child has 0.0005, keeping parent value
++tolerance: parent has 1e-08 (default), child has 1e-10, keeping parent value
++integrator: parent has 0 (default), child has 3, keeping parent value
++cone: parent has 0 (default), child has 1, keeping parent value
++
+diff --git a/capture_point/rl_mjlab/reward_curriculum.py b/capture_point/rl_mjlab/reward_curriculum.py
+index 023d759..f2a433a 100644
+--- a/capture_point/rl_mjlab/reward_curriculum.py
++++ b/capture_point/rl_mjlab/reward_curriculum.py
+@@ -2,9 +2,11 @@
+ from __future__ import annotations
+ 
+ REWARD_STAGES = (
+-    (0,   -0.002, -0.00005),
+-    (100, -0.003, -0.00010),
+-    (200, -0.004, -0.00015),
++    (0,    -0.002, -0.00005),
++    (100,  -0.003, -0.00010),
++    (200,  -0.004, -0.00015),
++    (1500, -0.006, -0.00020),
++    (2000, -0.008, -0.00025),
+ )
+ 
+ 
