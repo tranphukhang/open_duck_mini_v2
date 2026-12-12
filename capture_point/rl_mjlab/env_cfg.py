@@ -60,6 +60,8 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel_x,
     tracking_lin_vel_y,
+    adaptive_feet_air_time,
+    base_ang_vel_l2,
     step_width_violation_l2,
     cp_step_limit_violation_l2,
     action_rate_l2,
@@ -134,6 +136,10 @@ TRACKING_VEL_STD_Y = 0.10
 # Normalize CP constraint violations in metres.
 CP_VIOLATION_SCALE = 0.01
 
+# Fixed thresholds (s), not rescaled independently for each step duration.
+FEET_AIR_TIME_MIN = 0.12
+FEET_AIR_TIME_MAX = 0.20
+
 # Termination.
 MAX_BODY_TILT_DEG = 60.0
 
@@ -144,9 +150,11 @@ REWARD_WEIGHTS = {
     # Positive rewards.
     "tracking_lin_vel_x": 0.9,
     "tracking_lin_vel_y": 0.1,
+    "adaptive_feet_air_time": 0.005,
 
     # Penalties.
     "flat_orientation_l2": -0.5,
+    "base_ang_vel_l2": -0.01,
     "step_width_violation_l2": -0.02,
     "cp_step_limit_violation_l2": -0.01,
     **reward_weights(0),
@@ -424,45 +432,58 @@ def get_reward_cfg():
             params={"std": TRACKING_VEL_STD_Y},
         ),
 
+        # 3. Measured swing air time; reward once at touchdown.
+        "adaptive_feet_air_time": RewardTermCfg(
+            func=adaptive_feet_air_time,
+            weight=REWARD_WEIGHTS["adaptive_feet_air_time"],
+            params={"min_air": FEET_AIR_TIME_MIN, "max_air": FEET_AIR_TIME_MAX},
+        ),
+
         # --------------------------------------------------
         # PENALTIES
         # --------------------------------------------------
 
-        # 3. Roll/pitch stability; independent of yaw.
+        # 4. Roll/pitch stability; independent of yaw.
         "flat_orientation_l2": RewardTermCfg(
             func=mdp.flat_orientation_l2,
             weight=REWARD_WEIGHTS["flat_orientation_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 4. Minimum step width constraint violation (before hard clamp).
+        # 5. Body-frame angular rates about roll/pitch/yaw axes.
+        "base_ang_vel_l2": RewardTermCfg(
+            func=base_ang_vel_l2,
+            weight=REWARD_WEIGHTS["base_ang_vel_l2"],
+        ),
+
+        # 6. Minimum step width constraint violation (before hard clamp).
         "step_width_violation_l2": RewardTermCfg(
             func=step_width_violation_l2,
             weight=REWARD_WEIGHTS["step_width_violation_l2"],
             params={"scale": CP_VIOLATION_SCALE},
         ),
 
-        # 5. CP step limit violation (before saturation).
+        # 7. CP step limit violation (before saturation).
         "cp_step_limit_violation_l2": RewardTermCfg(
             func=cp_step_limit_violation_l2,
             weight=REWARD_WEIGHTS["cp_step_limit_violation_l2"],
             params={"scale": CP_VIOLATION_SCALE},
         ),
 
-        # 6. Action smoothness.
+        # 8. Action smoothness.
         "action_rate_l2": RewardTermCfg(
             func=action_rate_l2,
             weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
 
-        # 7. Actual motor torque effort (sum of squared actuator forces).
+        # 9. Actual motor torque effort (sum of squared actuator forces).
         "joint_torques_l2": RewardTermCfg(
             func=mdp.joint_torques_l2,
             weight=REWARD_WEIGHTS["joint_torques_l2"],
             params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
         ),
 
-        # 8. Failure termination.
+        # 10. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],
