@@ -20,7 +20,9 @@ from .terrain_curriculum import (
 
 from .reward_curriculum import apply_reward_weights
 from .rewards import cp_constraint_violations
-from .adaptive_action import STEP_TICKS_NOMINAL, STEP_CONTROL_DT
+from .adaptive_action import (
+    STEP_TICKS_NOMINAL, STEP_CONTROL_DT, bound_action, map_parameters,
+)
 
 from .env_cfg import (
     JOINT_NAMES,
@@ -58,6 +60,90 @@ TRAIN_TERRAIN_MODE = "flat"
 TRAIN_TERRAIN_CURRICULUM = False
 
 
+class GainRolloutStats:
+    """Streaming population moments on-device, with no extra Actor forward.
+
+    Groups: executed gains on valid ticks; executed gains on CP-eligible
+    ticks; deterministic (Gaussian mean mapped through tanh) gains on
+    the same eligible ticks. All statistics pool environments and time.
+    """
+
+    GROUPS = ("GainApplied", "GainEligible", "GainDeterministicEligible")
+    EDGE_TOL = 0.05  # near-bound band, fraction of physical gain interval
+
+    def __init__(self, device):
+        self.count = torch.zeros(3, device=device)
+        # Rows: sum, sum of squares, near lower, near upper.
+        self.moments = torch.zeros((3, 4, 2), device=device)
+        self.minimum = torch.full((3, 2), float("inf"), device=device)
+        self.maximum = torch.full((3, 2), -float("inf"), device=device)
+        self.exploration_sq = torch.zeros(2, device=device)
+        self.lo = torch.tensor(CP_GAIN_MIN, device=device, dtype=torch.float32)
+        self.hi = torch.tensor(CP_GAIN_MAX, device=device, dtype=torch.float32)
+
+    @torch.no_grad()
+    def update(self, applied, deterministic, valid, eligible):
+        valid = valid.bool()
+        eligible = eligible.bool() & valid
+        # Exclude nonfinite rows independently of normal controller validity.
+        valid = valid & torch.isfinite(applied).all(dim=1)
+        eligible = eligible & valid & torch.isfinite(deterministic).all(dim=1)
+        margin = self.EDGE_TOL * (self.hi - self.lo)
+        for i, (gain, mask) in enumerate(((applied, valid), (applied, eligible),
+                                           (deterministic, eligible))):
+            m = mask[:, None]
+            safe = torch.where(m, gain, 0.0)
+            self.count[i] += mask.float().sum()
+            self.moments[i] += torch.stack((
+                safe.sum(dim=0), safe.square().sum(dim=0),
+                (m & (gain <= self.lo + margin)).float().sum(dim=0),
+                (m & (gain >= self.hi - margin)).float().sum(dim=0),
+            ))
+            self.minimum[i] = torch.minimum(self.minimum[i],
+                torch.where(m, gain, float("inf")).amin(dim=0))
+            self.maximum[i] = torch.maximum(self.maximum[i],
+                torch.where(m, gain, -float("inf")).amax(dim=0))
+        delta = torch.where(eligible[:, None], applied - deterministic, 0.0)
+        self.exploration_sq += delta.square().sum(dim=0)
+
+    def logs(self):
+        # One packed device-to-host transfer per rollout for these metrics.
+        values = torch.cat((self.count.flatten(), self.moments.flatten(),
+                            self.minimum.flatten(), self.maximum.flatten(),
+                            self.exploration_sq)).cpu().tolist()
+        counts = values[:3]
+        out = {}
+        for i, prefix in enumerate(self.GROUPS):
+            n = counts[i]
+            out[f"{prefix}/sample_count"] = n
+            if n <= 0:
+                continue
+            for j, axis in enumerate(("x", "y")):
+                idx = 3 + i * 8 + j
+                mean = values[idx] / n
+                variance = max(0.0, values[idx + 2] / n - mean ** 2)
+                out[f"{prefix}/mean_{axis}"] = mean
+                out[f"{prefix}/std_{axis}"] = variance ** 0.5
+                out[f"{prefix}/min_{axis}"] = values[27 + i * 2 + j]
+                out[f"{prefix}/max_{axis}"] = values[33 + i * 2 + j]
+                out[f"{prefix}/near_lower_ratio_{axis}"] = values[idx + 4] / n
+                out[f"{prefix}/near_upper_ratio_{axis}"] = values[idx + 6] / n
+        if counts[1] > 0:
+            for j, axis in enumerate(("x", "y")):
+                out[f"GainExplorationEligible/rms_{axis}"] = (
+                    max(0.0, values[39 + j] / counts[1])) ** 0.5
+        if counts[0] > 0:
+            out["GainEligible/fraction_of_valid_ticks"] = counts[1] / counts[0]
+        return out
+
+    def reset(self):
+        self.count.zero_()
+        self.moments.zero_()
+        self.minimum.fill_(float("inf"))
+        self.maximum.fill_(-float("inf"))
+        self.exploration_sq.zero_()
+
+
 class TrainingVecEnv(RslRlVecEnvWrapper):
     """One clock for all curricula; compact rollout-level training metrics.
 
@@ -71,6 +157,8 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.writer = None
         self.weights = None
         self.sums = None
+        self.gain_stats = None
+        self.diagnostic_actor = None
         super().__init__(env, clip_actions=clip_actions)
 
     def _apply_schedule(self):
@@ -80,12 +168,16 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             self.unwrapped.terrain_rough_probability = self.clock.probability
 
     def enable_curricula(self, writer, steps_per_iteration, start_iteration,
-                         resume=False):
+                         resume=False, actor=None):
         if self.clock is not None:
             raise RuntimeError("Training curricula already enabled")
         self.clock = TerrainCurriculumClock(
             int(start_iteration), int(steps_per_iteration))
         self.writer = writer
+        if actor is None:
+            raise ValueError("Gain diagnostics require the PPO actor")
+        self.diagnostic_actor = actor
+        self.gain_stats = GainRolloutStats(self.device)
         manager = self.unwrapped.reward_manager
         self.action_idx = manager.active_terms.index("action_rate_l2")
         self.torque_idx = manager.active_terms.index("joint_torques_l2")
@@ -107,6 +199,12 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         if self.clock is None:
             return super().step(actions)
         env = self.unwrapped
+        # PPO.act has already populated output_mean for this exact action.
+        # Map it before physics and auto-reset; never call Actor again.
+        mean = self.diagnostic_actor.output_mean.detach()
+        if mean.shape != actions.shape:
+            raise RuntimeError("Actor mean/action shape mismatch")
+        deterministic_gain = map_parameters(bound_action(mean)).to(self.device)
         result = super().step(actions)
         output = env.model_based_manager.output
         if output is None:
@@ -125,6 +223,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         cp_violated = cp & (cp_excess.abs() > 1e-6).any(dim=1)
         saturated = (output.cp_limited.abs() >= self.step_limit - 1e-6).any(dim=1)
         valid = output.valid.bool()
+        self.gain_stats.update(output.cp_gain, deterministic_gain, valid, cp)
         self.sums += torch.stack((
             output.cp_gain[:, 0].sum(), output.cp_gain[:, 1].sum(),
             (cp & saturated).float().sum(), cp.float().sum(),
@@ -138,6 +237,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         if completed is not None:
             self._log_rollout(completed)
             self.sums.zero_()
+            self.gain_stats.reset()
             self._apply_schedule()
         return result
 
@@ -171,6 +271,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
                 rough_probability(iteration) if TRAIN_TERRAIN_CURRICULUM else 0.5)
             logs["Curriculum/rough_env_ratio"] = (
                 self.unwrapped.scene.terrain.terrain_types == 1).float().mean().item()
+        logs.update(self.gain_stats.logs())
         for name, value in logs.items():
             self.writer.add_scalar(name, value, iteration)
         self.writer.flush()
@@ -491,6 +592,7 @@ def main():
             steps_per_iteration=agent.num_steps_per_env,
             start_iteration=runner.current_learning_iteration,
             resume=args.resume is not None,
+            actor=runner.alg.get_policy(),
         )
 
         print("Compact training diagnostics enabled.")
