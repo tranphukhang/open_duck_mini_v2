@@ -154,7 +154,7 @@ MAX_BODY_TILT_DEG = 60.0
 REWARD_WEIGHTS = {
 
     # Positive rewards.
-    "tracking_lin_vel_x": 0.5,
+    "tracking_lin_vel_x": 0.3,
     "tracking_lin_vel_y": 0.1,
 
     # Penalties.
