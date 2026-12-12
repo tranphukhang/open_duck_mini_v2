@@ -16,7 +16,7 @@ import torch
 class RandomPushCfg:
     force_nominal: float = 2.0
     duration_nominal: float = 0.12
-    randomization: float = 0.20
+    randomization: float = 0.30
     start_time_range: tuple[float, float] = (5.0, 10.0)
 
     @property
