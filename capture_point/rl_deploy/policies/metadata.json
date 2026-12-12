@@ -1,17 +1,17 @@
 {
   "schema_version": 3,
   "checkpoint": {
-    "name": "model_299.pt",
-    "run": "2026-12-11_13-51-49_528101_adaptive_cp_swing_duration_v1",
-    "sha256": "2e574fa7307fb297f07361cac473bf41d695490d0992b44ed43a34a59688ff16"
+    "name": "model_2499.pt",
+    "run": "2026-12-12_06-49-47_331606_adaptive_cp_swing_duration_v1",
+    "sha256": "0055fea51d20b71fec5f41c934bb5ff2d8d293291ae81578bd5cc03779217556"
   },
   "export_source": {
-    "commit": "420c18fc2edb1a7c62128351524efee859301588",
+    "commit": "5a714fa9f493aa45a83cfa402c7e4ce4879917c3",
     "working_tree_dirty": true
   },
   "model": {
     "filename": "actor.onnx",
-    "sha256": "c818f972b1c36ba5c0fcf0521a7fadaf259017abec4a886d82e5e8d975d2ff59",
+    "sha256": "62a1d963bcaa038919fde867cd558b38743f2b466864a36280462deff11517b9",
     "opset": 13,
     "ir_version": 7,
     "precision": "float32",
@@ -188,11 +188,11 @@
     "vx_m_s": 0.1,
     "seed": 42,
     "absolute_tolerance": 1e-05,
-    "raw_actor_max_abs": 4.76837158203125e-07,
-    "bounded_actor_max_abs": 2.4586915969848633e-07,
-    "onnx_max_abs": 4.470348358154297e-07,
-    "cp_gain_max_abs": 8.940696716308594e-08,
-    "swing_height_max_abs_m": 4.6566128730773926e-09,
+    "raw_actor_max_abs": 2.384185791015625e-06,
+    "bounded_actor_max_abs": 8.642673492431641e-07,
+    "onnx_max_abs": 1.1324882507324219e-06,
+    "cp_gain_max_abs": 2.5331974029541016e-07,
+    "swing_height_max_abs_m": 3.725290298461914e-09,
     "step_ticks_max_abs": 0,
     "numpy_mapping_samples": 109,
     "numpy_step_ticks_max_abs": 0
