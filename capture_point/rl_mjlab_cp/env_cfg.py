@@ -58,6 +58,8 @@ from .rewards import (
     tracking_lin_vel,
     gait_contact_matching,
     action_rate_l2,
+    step_width_violation_binary,
+    cp_step_limit_violation_binary,
     termination_penalty,
 )
 
@@ -139,6 +141,8 @@ REWARD_WEIGHTS = {
     "tracking_lin_vel": 1.0,
     "gait_contact_matching": 0.5,
     "action_rate_l2": -0.005,
+    "step_width_violation": -0.1,
+    "cp_step_limit_violation": -0.1,
     "termination_penalty": -100.0,
 }
 
@@ -414,6 +418,14 @@ def get_reward_cfg():
         "action_rate_l2": RewardTermCfg(
             func=action_rate_l2,
             weight=REWARD_WEIGHTS["action_rate_l2"],
+        ),
+        "step_width_violation": RewardTermCfg(
+            func=step_width_violation_binary,
+            weight=REWARD_WEIGHTS["step_width_violation"],
+        ),
+        "cp_step_limit_violation": RewardTermCfg(
+            func=cp_step_limit_violation_binary,
+            weight=REWARD_WEIGHTS["cp_step_limit_violation"],
         ),
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,

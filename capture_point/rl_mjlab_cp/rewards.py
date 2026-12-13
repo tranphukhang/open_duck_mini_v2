@@ -86,26 +86,29 @@ def cp_constraint_violations(output):
     return eligible, width, excess
 
 
-def step_width_violation_l2(
-    env: ModelBasedEnv,
-    scale: float = 0.01,
-) -> torch.Tensor:
-    """Squared normalized pre-clamp width violation; nonnegative cost."""
-    if scale <= 0.0:
-        raise ValueError("scale must be positive")
-    _, width, _ = cp_constraint_violations(env.model_based_manager.output)
-    return (width / scale).square()
+def step_width_violation_binary(env: ModelBasedEnv) -> torch.Tensor:
+    """One for a planned landing that requires minimum-width clamping.
+
+    Evaluate the candidate after CP step saturation, before width clamp.
+    No adjustment-window/validity mask, tolerance, or magnitude weighting.
+    """
+    output = env.model_based_manager.output
+    if output is None:
+        raise RuntimeError("Missing executed Model-Based output")
+    return (output.cp_width_violation_unmasked > 0.0).float()
 
 
-def cp_step_limit_violation_l2(
-    env: ModelBasedEnv,
-    scale: float = 0.01,
-) -> torch.Tensor:
-    """Sum of squared normalized excess CP corrections in X and Y."""
-    if scale <= 0.0:
-        raise ValueError("scale must be positive")
-    _, _, excess = cp_constraint_violations(env.model_based_manager.output)
-    return (excess / scale).square().sum(dim=-1)
+def cp_step_limit_violation_binary(env: ModelBasedEnv) -> torch.Tensor:
+    """One if either CP correction axis exceeds its configured limit.
+
+    Compare the post-dead-zone requested correction to its saturated value.
+    Count either/both axes as one event; no mask or numerical tolerance.
+    """
+    output = env.model_based_manager.output
+    if output is None:
+        raise RuntimeError("Missing executed Model-Based output")
+    excess = (output.cp_deadzone - output.cp_limited).abs()
+    return (excess > 0.0).any(dim=-1).float()
 
 
 # ==========================================================

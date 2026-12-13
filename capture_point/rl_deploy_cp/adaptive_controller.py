@@ -83,8 +83,8 @@ class AdaptiveController:
             not math.isclose(v, 0.02, abs_tol=1e-9, rel_tol=0) for v in limits
         ):
             raise ValueError(
-                f"CP-only v6 requires step_limit=(0.02, 0.02), got {limits}. "
-                "Train and export a v6 checkpoint; do not edit old metadata."
+                f"CP-only v7 requires step_limit=(0.02, 0.02), got {limits}. "
+                "Train and export a v7 checkpoint; do not edit old metadata."
             )
 
         self.dt = self.config.dt

@@ -93,7 +93,8 @@ class WalkOutput:
     cp_limited: torch.Tensor        # (B,2), after saturation
     cp_landing_offset: torch.Tensor # (B,2), stored landing minus nominal
     cp_adjust_allowed: torch.Tensor # (B,), landing update permitted this tick
-    cp_width_violation: torch.Tensor  # (B,), metres
+    cp_width_violation: torch.Tensor  # (B,), metres, adjustment-masked
+    cp_width_violation_unmasked: torch.Tensor  # (B,), metres, before width clamp
 
     # Adaptive parameters used by this command. No joint-space residual.
     cp_gain: torch.Tensor          # (B,2)
@@ -594,10 +595,12 @@ class WalkController:
         # Candidate landing after CP step limits,
         # but before minimum step width constraint.
         candidate_y = nominal[:, 1] + correction[:, 1]
-        # Minimum step width violation.
+        # Unmasked pre-clamp width violation for the binary RL reward.
+        cp_width_violation_unmasked = torch.abs(corrected[:, 1] - candidate_y)
+        # Keep the original adjustment-masked diagnostic unchanged.
         cp_width_violation = torch.where(
             adjust,
-            torch.abs(corrected[:, 1] - candidate_y),
+            cp_width_violation_unmasked,
             torch.zeros_like(candidate_y),
         )
         self.planner.set_landing(corrected, adjust)
@@ -698,6 +701,7 @@ class WalkController:
             cp_limited=correction,
             cp_landing_offset=cp_landing_offset,
             cp_width_violation=cp_width_violation,
+            cp_width_violation_unmasked=cp_width_violation_unmasked,
             cp_adjust_allowed=adjust,
             cp_gain=self.applied_cp_gain.clone(),
             swing_height=self.applied_swing_height.clone(),

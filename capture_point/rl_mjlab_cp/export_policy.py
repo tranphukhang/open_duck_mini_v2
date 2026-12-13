@@ -46,7 +46,7 @@ from .play import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v6"
+OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v7"
 
 OPSET = 13
 MAX_IR_VERSION = 7

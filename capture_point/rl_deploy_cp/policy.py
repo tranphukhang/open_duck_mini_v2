@@ -17,7 +17,7 @@ import onnxruntime as ort
 
 
 DEFAULT_POLICY_DIR = (
-    Path(__file__).resolve().parent / "policies" / "adaptive_cp_v6"
+    Path(__file__).resolve().parent / "policies" / "adaptive_cp_v7"
 )
 
 OBS_DIM = 22
