@@ -13,7 +13,7 @@ class PlanningConfig:
     com_height: float = .18035  # above floor, not base height
     gravity: float = 9.81
     lipm_dt: float = .02
-    lipm_horizon: float = .4
+    lipm_horizon: float = .8
     srbd_dt: float = .02
     srbd_steps: int = 10
     q_zmp: float = 1.
