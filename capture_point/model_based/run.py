@@ -546,7 +546,7 @@ def parse_args(
     parser.add_argument(
         "--ramp-down",
         type=float,
-        default=None,
+        default=0.0,
         help=(
             "Thoi gian giam toc [s]; "
             "mac dinh tu dong; 0 = tat noi suy"
@@ -951,6 +951,8 @@ def run(
     num_run = 0
 
     com_xy_err_squared = 0.0
+    vel_x_sq = 0.0
+    vel_y_sq = 0.0
 
     min_base_z = math.inf
 
@@ -1119,6 +1121,14 @@ def run(
                 raise FloatingPointError(
                     "Trang thai MuJoCo khong huu han"
                 )
+
+            # Same post-physics world-frame CoM velocity as RL deployment.
+            mujoco.mj_forward(model, data)
+            mujoco.mj_subtreeVel(model, data)
+            com_vel = np.array(data.subtree_linvel[base_id, :2], copy=True)
+            vel_err = com_vel - np.asarray(cmd)
+            vel_x_sq += float(vel_err[0] ** 2)
+            vel_y_sq += float(vel_err[1] ** 2)
 
             elapsed = (
                 float(data.time)
@@ -1394,6 +1404,14 @@ def run(
                 f"CoM XY RMSE (support-anchored): "
                 f"{math.sqrt(com_xy_err_squared / num_run):.5f} m"
             )
+
+            rmse_vx = math.sqrt(vel_x_sq / num_run)
+            rmse_vy = math.sqrt(vel_y_sq / num_run)
+            rmse_vxy = math.hypot(rmse_vx, rmse_vy)
+
+            print(f"CoM X velocity RMSE:  {rmse_vx:.6f} m/s")
+            print(f"CoM Y velocity RMSE:  {rmse_vy:.6f} m/s")
+            print(f"CoM XY velocity RMSE: {rmse_vxy:.6f} m/s")
 
             print(
                 f"Min base z: {min_base_z:.5f} m"

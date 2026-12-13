@@ -89,7 +89,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--ramp-down",
         type=float,
-        default=None,
+        default=0.0,
         help="Default: same automatic ramp-down as model-based.",
     )
 
@@ -525,7 +525,8 @@ def run(argv=None):
 
     peak_torque = 0.0
 
-    vel_sq = 0.0
+    vel_x_sq = 0.0
+    vel_y_sq = 0.0
 
     last_report = -1
 
@@ -712,9 +713,8 @@ def run(argv=None):
                     - np.asarray(cmd)
                 )
 
-                vel_sq += float(
-                    err @ err
-                )
+                vel_x_sq += float(err[0] ** 2)
+                vel_y_sq += float(err[1] ** 2)
 
                 # --------------------------------------
                 # 5. Record adaptive parameters
@@ -979,12 +979,13 @@ def run(argv=None):
                 f"simulated {completed_ticks * dt:.2f} s"
             )
 
-            print(
+            rmse_vx = math.sqrt(vel_x_sq / completed_ticks)
+            rmse_vy = math.sqrt(vel_y_sq / completed_ticks)
+            rmse_vxy = math.hypot(rmse_vx, rmse_vy)
 
-                f"CoM XY velocity RMSE: "
-
-                f"{math.sqrt(vel_sq / completed_ticks):.6f} m/s"
-            )
+            print(f"CoM X velocity RMSE:  {rmse_vx:.6f} m/s")
+            print(f"CoM Y velocity RMSE:  {rmse_vy:.6f} m/s")
+            print(f"CoM XY velocity RMSE: {rmse_vxy:.6f} m/s")
 
             print(
 
