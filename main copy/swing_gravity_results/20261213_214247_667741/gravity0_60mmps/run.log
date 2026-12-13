@@ -1,0 +1,76 @@
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.06 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+GUI: green=measured CoM; cyan=CoM reference; orange=desired Fz; blue=measured Fz.
+GUI: speed=0.5x (maximum); close window to stop and save partial results.
+
+Walk: dx 367.26/336.00 mm | dy 3.20 mm | max tilt 5.33 deg
+SSP match 92.32% | DSP match 3.33% | both loaded after 1s (up to 6s): 120/10000
+QP P95 11.61 ms | controller P95 17.91 ms | overruns 4/300
+completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
+{
+  "stop": "completed",
+  "time_s": 5.999999999999394,
+  "hz": 50,
+  "vx_mps": 0.06,
+  "dsp_ms": 40.0,
+  "ssp_ms": 160.0,
+  "height_mm": 8.0,
+  "emf": 0.8,
+  "velocity_gain": 2.0,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "discretization": "euler",
+  "split": false,
+  "ik_base": "nominal",
+  "swing_lookahead": 1,
+  "gui": true,
+  "control_samples": 300,
+  "physics_samples": 12000,
+  "lipm_dt_s": 0.02,
+  "lipm_steps": 40,
+  "lipm_horizon_s": 0.8,
+  "srbd_dt_s": 0.02,
+  "srbd_steps": 10,
+  "srbd_horizon_s": 0.2,
+  "request_m": 0.33599999999996366,
+  "dx_m": 0.36726227489079194,
+  "dy_m": 0.0032005071764117676,
+  "max_tilt_deg": 5.3306502307569135,
+  "rmse_vx_mps": 0.04522995346439855,
+  "rmse_cycle_mean_vx_mps": 0.008209249480400855,
+  "com_ref_rmse_m": [
+    0.015379474291618534,
+    0.006270101499386066,
+    0.0015703172534988672
+  ],
+  "rmse_fz_N": 6.179029961358085,
+  "wrench_rmse_components": [
+    2.1875042749666105,
+    3.117718551735363,
+    6.179029961358052,
+    0.018926192192798733,
+    0.37556756695515825,
+    0.11015392303016325
+  ],
+  "stance_torque_rmse_Nm": 0.2827904454277609,
+  "contact_match": 0.74525,
+  "dsp_match": 0.03333333333333333,
+  "ssp_match": 0.9232291666666667,
+  "dsp_match_1to6s": 0.0005,
+  "ssp_match_1to6s": 0.9585,
+  "both_gt1N_1to6s": 120,
+  "neither_gt1N_1to6s": 0,
+  "physics_samples_1to6s": 10000,
+  "qp_max_violation": 2.367111319249765e-05,
+  "qp_p95_ms": 11.605260000396811,
+  "controller_median_ms": 15.5608500008384,
+  "controller_p95_ms": 17.914179998842883,
+  "controller_overruns": 4,
+  "max_q_jump_deg": 9.110416187508427,
+  "stance_pwm_cmd_saturated_fraction": 0.0,
+  "stance_angle_clip_fraction": 0.0,
+  "stance_infeasible_fraction": 0.0,
+  "walking_diagnostic_pass": true
+}
+Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\swing_gravity_results\20261213_214247_667741\gravity0_60mmps
