@@ -132,7 +132,7 @@ CRITIC_OBS_DIM = (
 # ==========================================================
 
 # Linear velocity tracking (joint XY exponential kernel).
-TRACKING_VEL_STD = 0.1
+TRACKING_VEL_STD = 0.06
 
 MAX_BODY_TILT_DEG = 60.0
 
