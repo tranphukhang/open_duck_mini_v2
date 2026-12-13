@@ -4,7 +4,7 @@
 Run from the repository root, in the original MJLab training environment:
     python -m capture_point.rl_mjlab_cp.export_policy --checkpoint latest
 
-The ONNX graph takes a raw float32 observation (1, 26) and returns
+The ONNX graph takes a raw float32 observation (1, 22) and returns
 an already tanh-bounded action (1, 2). Do NOT apply tanh again.
 """
 from __future__ import annotations
@@ -46,12 +46,12 @@ from .play import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v4"
+OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v5"
 
 OPSET = 13
 MAX_IR_VERSION = 7
 ATOL = 1e-5
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 # Observation layout must match the Actor observation
@@ -65,8 +65,6 @@ OBS_LAYOUT = [
     ("actual_foot_positions", 6, "m", "body, Lx Ly Lz Rx Ry Rz"),
     ("gait_phase", 2, "unitless", "sin(phi), cos(phi)"),
     ("previous_requested_action", 2, "unitless", "previous tanh action"),
-    ("com_lin_vel_xy", 2, "m/s", "world-aligned XY CoM velocity"),
-    ("com_support_pos_xy", 2, "m", "actual CoM relative to scheduled support, world-aligned XY; SSP foot or DSP mean"),
 ]
 
 
@@ -691,10 +689,10 @@ def main():
 
     args = parse_args()
 
-    if (OBS_DIM, ACTION_DIM) != (26, 2):
+    if (OBS_DIM, ACTION_DIM) != (22, 2):
         raise RuntimeError(
             "Exporter expects the current "
-            "26D/2D policy contract"
+            "22D/2D policy contract"
         )
 
     checkpoint = find_checkpoint(

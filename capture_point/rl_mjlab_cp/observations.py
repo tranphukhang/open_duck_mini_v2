@@ -37,16 +37,6 @@ def previous_requested_action(env: ModelBasedEnv) -> torch.Tensor:
     return env.action_manager.get_term("adaptive_action").requested_action
 
 
-def com_lin_vel_xy(env: ModelBasedEnv) -> torch.Tensor:
-    """Measured whole-robot CoM velocity XY, world-parallel axes, at t_k."""
-    return env.model_based_manager.com_lin_vel_xy
-
-
-def com_support_pos_xy(env: ModelBasedEnv) -> torch.Tensor:
-    """Actual CoM XY relative to scheduled support at t_k, world-parallel."""
-    return env.model_based_manager.com_support_pos_xy
-
-
 def actual_foot_contacts(env: ModelBasedEnv) -> torch.Tensor:
     """Actual contacts in [left, right] order; critic only."""
     sensor = env.scene[FOOT_CONTACT_SENSOR_NAME]

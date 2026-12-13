@@ -50,8 +50,6 @@ from .observations import (
     actual_foot_positions,
     gait_phase,
     previous_requested_action,
-    com_lin_vel_xy,
-    com_support_pos_xy,
     actual_foot_contacts,
     reference_foot_contacts,
 )
@@ -99,13 +97,9 @@ VX_RANGE = (-0.2, 0.2)
 VY_RANGE = (0.0, 0.0)
 WZ_RANGE = (0.0, 0.0)
 
-# Independently resample the target velocity of each
-# environment every 5-7 seconds within an episode.
-#
-# SmoothVelocityCommand interpolates from the current
-# reference velocity to the newly sampled target.
-
-COMMAND_RESAMPLING_TIME_RANGE = (5.0, 7.0)
+# Sample a new target at episode reset only. The command timer is
+# longer than the 15 s episode; retain smooth startup interpolation.
+COMMAND_RESAMPLING_TIME_RANGE = (EPISODE_LENGTH_S + 1.0,) * 2
 
 
 # ==========================================================
@@ -121,8 +115,6 @@ OBS_DIM = (
     + 6               # Actual foot positions
     + 2               # Gait phase
     + ACTION_DIM      # Previous requested action (2)
-    + 2               # Actual CoM velocity XY (world)
-    + 2               # Actual CoM XY relative to scheduled support
 )
 
 CRITIC_OBS_DIM = (
@@ -272,9 +264,8 @@ def get_command_cfg():
     return SmoothVelocityCommandCfg(
         entity_name=ROBOT_NAME,
 
-        # Resample velocity targets within each episode.
-        # The target changes smoothly through the existing
-        # adaptive quintic velocity interpolation.
+        # Sample once at reset, then ramp smoothly and hold.
+        # No timer-driven resampling within the episode.
 
         resampling_time_range=COMMAND_RESAMPLING_TIME_RANGE,
 
@@ -361,15 +352,6 @@ def get_observation_terms():
             func=previous_requested_action,
         ),
 
-        # 9. Measured world-frame CoM velocity XY: 2D.
-        "com_lin_vel_xy": ObservationTermCfg(
-            func=com_lin_vel_xy,
-        ),
-
-        # 10. Actual CoM position XY relative to planned support: 2D.
-        "com_support_pos_xy": ObservationTermCfg(
-            func=com_support_pos_xy,
-        ),
     }
 
 
@@ -396,14 +378,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 26D.
+        # Actor: 22D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 30D.
+        # Critic: 26D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
