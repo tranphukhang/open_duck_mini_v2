@@ -90,6 +90,17 @@ class WalkPlotData:
     dsp_ticks: np.ndarray            # (T,), applied DSP at t_k
     step_timing_update_allowed: np.ndarray # (T,), commit at t_k
     gait_phase: np.ndarray           # (T,2), scheduler phase at t_(k+1)
+    # Foot XY diagnostics (scheduled landing, not contact-event detection).
+    foot_xy_ref: np.ndarray           # (T,2,2), L/R trajectory in fixed plan coordinates
+    foot_xy_actual: np.ndarray        # (T,2,2), L/R measured world XY
+    landing_nominal: np.ndarray       # (T,2), active swing foot nominal target
+    landing_updated: np.ndarray       # (T,2), final stored CP target at current tick
+    landing_actual: np.ndarray        # (T,2), measured swing foot site
+    landing_relative_nominal: np.ndarray  # (T,2), nominal minus planned stance site
+    landing_relative_updated: np.ndarray  # (T,2), CP target minus planned stance site
+    landing_relative_actual: np.ndarray   # (T,2), measured swing minus measured stance
+    landing_foot: np.ndarray          # (T,), 0=L, 1=R
+    landing_boundary: np.ndarray      # (T,), completed planned step
 
 
 class WalkPlotter:
@@ -505,6 +516,22 @@ class WalkPlotter:
         else:
             requested = applied_ticks  # finite placeholder; hidden in plot
 
+        # Planner targets belong to output.j_now at t_k, while the
+        # scheduler has already advanced to t_(k+1). Sample the old swing
+        # foot at the planned step boundary, not the next swing foot.
+        planner = self.controller.planner
+        scheduler = self.controller.scheduler
+        stance_idx = int(scheduler.stance_feet(output.j_now)[i].item())
+        swing_idx = 1 - stance_idx
+        landing_boundary = bool((scheduler.step_id[i] != output.j_now[i]).item())
+        measured_xy = self._float_array(gt.feet_pos[i, :, :2])
+        ref_xy = self._float_array(feet_plan[:, :2])
+        nominal_xy = self._float_array(planner.nominal_landing[i, :2])
+        updated_xy = self._float_array(planner.updated_landing[i, :2])
+        stance_plan_xy = self._float_array(planner.feet_start[i, stance_idx, :2])
+        stance_meas_xy = measured_xy[stance_idx]
+        swing_meas_xy = measured_xy[swing_idx]
+
         sample = {
             "time": float(d.time),
             "com_plan": com_plan,
@@ -523,6 +550,16 @@ class WalkPlotter:
             "contact": self._to_numpy(output.contact[i]).astype(bool),
             "foot_z_ref": self._float_array(feet_plan[:, 2]) - self.foot_z_home,
             "foot_z_actual": self._float_array(gt.feet_pos[i, :, 2]) - self.foot_z_home,
+            "foot_xy_ref": ref_xy,
+            "foot_xy_actual": measured_xy,
+            "landing_nominal": nominal_xy,
+            "landing_updated": updated_xy,
+            "landing_actual": swing_meas_xy.copy(),
+            "landing_relative_nominal": nominal_xy - stance_plan_xy,
+            "landing_relative_updated": updated_xy - stance_plan_xy,
+            "landing_relative_actual": swing_meas_xy - stance_meas_xy,
+            "landing_foot": swing_idx,
+            "landing_boundary": landing_boundary,
             "zmp_plan": self._float_array(output.zmp[i]),
             "zmp_actual": zmp_actual,
             "zmp_actual_world": zmp_world,
@@ -605,6 +642,56 @@ class WalkPlotter:
         ax.plot(t, ref, linewidth=1.8, label=ref_label)
         ax.plot(t, actual, linewidth=1.3, label=actual_label, alpha=0.88)
         cls._style_axis(ax, title, unit)
+
+    def _foot_xy_figures(self, a):
+        import matplotlib.pyplot as plt
+
+        # Fixed initial plan/world axes. Absolute discrepancy includes drift;
+        # do not re-anchor each foot independently (would hide placement error).
+        fig, axes = plt.subplots(2, 2, figsize=(13.5, 8), sharex=True)
+        fig.suptitle(f"{self.case_name} | Foot XY trajectory and landing targets",
+                     fontweight="bold")
+        rel_fig, rel_axes = plt.subplots(2, 2, figsize=(13.5, 8), sharex=True)
+        rel_fig.suptitle(f"{self.case_name} | Stance-relative landing at planned step end",
+                         fontweight="bold")
+        for foot, name in enumerate(("Left", "Right")):
+            mask = a.landing_boundary & (a.landing_foot == foot) & a.valid
+            for j, axis in enumerate("XY"):
+                ax = axes[foot, j]
+                ax.plot(a.time, a.foot_xy_ref[:, foot, j], "--", label="Swing/stance reference")
+                ax.plot(a.time, a.foot_xy_actual[:, foot, j], label="Measured foot site")
+                ax.plot(a.time[mask], a.landing_nominal[mask, j], "x", label="Nominal landing")
+                ax.plot(a.time[mask], a.landing_updated[mask, j], "o", mfc="none",
+                        label="CP-adjusted landing")
+                ax.plot(a.time[mask], a.landing_actual[mask, j], ".", label="Actual at step end")
+                self._style_axis(ax, f"{name} foot - {axis}", f"{axis} (m)")
+                ax.legend(fontsize=8, loc="best")
+
+                ax = rel_axes[foot, j]
+                ax.plot(a.time[mask], 1000*a.landing_relative_nominal[mask, j], "x--",
+                        label="Nominal")
+                ax.plot(a.time[mask], 1000*a.landing_relative_updated[mask, j], "o--",
+                        mfc="none", label="CP-adjusted")
+                ax.plot(a.time[mask], 1000*a.landing_relative_actual[mask, j], ".-",
+                        label="Measured")
+                self._style_axis(ax, f"{name} landing - {axis} relative to stance", f"{axis} (mm)")
+                ax.legend(fontsize=8, loc="best")
+
+            if np.any(mask):
+                err = a.landing_relative_actual[mask] - a.landing_relative_updated[mask]
+                rmse = 1000*np.sqrt(np.mean(err**2, axis=0))
+                shift = 1000*(a.landing_relative_updated[mask] - a.landing_relative_nominal[mask])
+                correction_rms = np.sqrt(np.mean(shift**2, axis=0))
+                loaded = int(np.sum(a.support_contact_actual[mask, foot]))
+                print(f"[LANDING] {name}: {int(mask.sum())} valid planned step ends | "
+                      f"relative tracking RMSE X={rmse[0]:.3f}, Y={rmse[1]:.3f} mm | "
+                      f"CP offset RMS X={correction_rms[0]:.3f}, Y={correction_rms[1]:.3f} mm | "
+                      f"loaded at sample={loaded}/{int(mask.sum())}")
+            else:
+                print(f"[LANDING] {name}: no valid completed step")
+        fig.tight_layout(rect=(0, 0, 1, .94))
+        rel_fig.tight_layout(rect=(0, 0, 1, .94))
+        return [fig, rel_fig]
 
     def make_figures(self):
         import matplotlib.pyplot as plt
@@ -956,6 +1043,7 @@ class WalkPlotter:
 
         self.figures = [fig for fig in (fig1, fig2, fig3, fig4, fig5, fig6, fig7, fig8, fig9, fig10, fig11, fig12)
                         if fig is not None]
+        self.figures.extend(self._foot_xy_figures(a))
         return self.figures
 
     def show(self, block: bool = True):
