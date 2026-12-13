@@ -1,0 +1,77 @@
+Stance gravity and Coriolis feedforward: off
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.06 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+GUI: green=measured CoM; cyan=CoM reference; orange=desired Fz; blue=measured Fz.
+GUI: speed=0.5x (maximum); close window to stop and save partial results.
+
+Walk: dx 359.01/336.00 mm | dy 4.52 mm | max tilt 4.93 deg
+SSP match 92.26% | DSP match 3.62% | both loaded after 1s (up to 6s): 136/10000
+QP P95 11.52 ms | controller P95 17.39 ms | overruns 3/300
+completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
+{
+  "stop": "completed",
+  "time_s": 5.999999999999394,
+  "hz": 50,
+  "vx_mps": 0.06,
+  "dsp_ms": 40.0,
+  "ssp_ms": 160.0,
+  "height_mm": 8.0,
+  "emf": 0.8,
+  "velocity_gain": 2.0,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "discretization": "euler",
+  "split": false,
+  "ik_base": "nominal",
+  "swing_lookahead": 1,
+  "gui": true,
+  "control_samples": 300,
+  "physics_samples": 12000,
+  "lipm_dt_s": 0.02,
+  "lipm_steps": 40,
+  "lipm_horizon_s": 0.8,
+  "srbd_dt_s": 0.02,
+  "srbd_steps": 10,
+  "srbd_horizon_s": 0.2,
+  "request_m": 0.33599999999996366,
+  "dx_m": 0.3590097778667503,
+  "dy_m": 0.004524252135919188,
+  "max_tilt_deg": 4.9289324367872664,
+  "rmse_vx_mps": 0.044971849907151105,
+  "rmse_cycle_mean_vx_mps": 0.006470588686869497,
+  "com_ref_rmse_m": [
+    0.010646596419122514,
+    0.005504661810442156,
+    0.0014975985123206025
+  ],
+  "rmse_fz_N": 6.114952418148199,
+  "wrench_rmse_components": [
+    2.1839285339177157,
+    3.146628047860993,
+    6.114952418148174,
+    0.018569326362799038,
+    0.3778748018796541,
+    0.10832039207066714
+  ],
+  "stance_torque_rmse_Nm": 0.2813651056983805,
+  "contact_match": 0.7453333333333333,
+  "dsp_match": 0.03625,
+  "ssp_match": 0.9226041666666667,
+  "dsp_match_1to6s": 0.0015,
+  "ssp_match_1to6s": 0.957875,
+  "both_gt1N_1to6s": 136,
+  "neither_gt1N_1to6s": 0,
+  "physics_samples_1to6s": 10000,
+  "qp_max_violation": 2.8900875796392853e-05,
+  "qp_p95_ms": 11.516695000682375,
+  "controller_median_ms": 15.289599999960046,
+  "controller_p95_ms": 17.385104999993928,
+  "controller_overruns": 3,
+  "max_q_jump_deg": 8.2553690266089,
+  "stance_pwm_cmd_saturated_fraction": 0.0,
+  "stance_angle_clip_fraction": 0.0,
+  "stance_infeasible_fraction": 0.0,
+  "walking_diagnostic_pass": true
+}
+Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\bias_ff_results\20261213_202953_499386\bias_off_60mmps

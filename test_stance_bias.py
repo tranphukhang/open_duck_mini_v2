@@ -1,4 +1,4 @@
-"""A/B stance gravity feedforward ON/OFF in main copy. No source edits."""
+"""TH4 stance dynamics bias OFF (gravity + Coriolis). Optional TH1 A/B in main copy. No source edits."""
 import argparse
 import csv
 import hashlib
@@ -145,7 +145,7 @@ def worker(a):
     original=mod.StanceTorqueController
     diagnostics=[]
 
-    class GravityAblation(original):
+    class BiasAblation(original):
         def __init__(self,*args,**kwargs):
             super().__init__(*args,**kwargs)
             self.gravity_data=mj.MjData(self.model)
@@ -171,14 +171,15 @@ def worker(a):
             mj.mj_fwdVelocity(self.model,scratch)
             gravity=np.where(ff.active_joints,scratch.qfrc_bias[self.kin.dof_ids],0.)
             coriolis=ff.bias-gravity
-            removed=gravity if a.gravity=='off' else np.zeros_like(gravity)
+            require(np.allclose(ff.inertia,0.,atol=1e-12) and np.allclose(ff.passive_comp,0.,atol=1e-12),'Unexpected inertia or passive compensation in baseline')
+            removed=ff.bias.copy() if a.bias=='off' else np.zeros_like(gravity)
             new_bias=ff.bias-removed
             new_tau=ff.tau_des-removed
             if not np.allclose(new_tau,new_bias+ff.inertia+ff.passive_comp+ff.contact_comp+ff.velocity_comp,atol=1e-10,rtol=1e-10):
                 raise RuntimeError('Torque decomposition mismatch')
             if not np.isfinite(np.r_[gravity,coriolis,new_tau]).all():
                 raise RuntimeError('Nonfinite gravity decomposition')
-            row={'time_s':float(data.time),'gravity_mode':a.gravity}
+            row={'time_s':float(data.time),'bias_mode':a.bias}
             for j,active_joint in enumerate(ff.active_joints):
                 if not active_joint: continue
                 diagnostics.append(dict(row,joint_index=j,gravity_Nm=float(gravity[j]),
@@ -186,27 +187,29 @@ def worker(a):
                     velocity_Nm=float(ff.velocity_comp[j]),removed_Nm=float(removed[j]),
                     tau_before_Nm=float(ff.tau_des[j]),tau_after_Nm=float(new_tau[j])))
             # Preserve the physical floating-base residual; only joint FF changes.
-            return ff if a.gravity=='on' else replace(ff,bias=new_bias,tau_des=new_tau)
+            if a.bias=='off' and not np.allclose(new_bias,0.,atol=1e-10,rtol=1e-10):
+                raise RuntimeError('Zero dynamics bias mismatch')
+            return ff if a.bias=='on' else replace(ff,bias=new_bias,tau_des=new_tau)
 
-    mod.StanceTorqueController=GravityAblation
+    mod.StanceTorqueController=BiasAblation
     w=importlib.import_module('main copy.test_walking_controller')
     sys.argv=[str(Path(__file__).resolve()),'--hz','50','--vx',str(a.vx[0]),
               '--duration',str(a.duration),'--dsp-ms','40','--ssp-ms','160','--height-mm','8',
               '--emf','.8','--velocity-gain','2','--qy','15','--qvy','1','--discretization','euler',
               '--ik-base','nominal','--swing-lookahead','1','--out',str(a.out),'--plot']
     if not a.headless: sys.argv+=['--gui','--view-speed',str(a.view_speed),'--view-hold',str(a.view_hold)]
-    print('Stance gravity feedforward:',a.gravity,flush=True)
+    print('Stance gravity and Coriolis feedforward:',a.bias,flush=True)
     try:
         w.main()
     finally:
-        dump_csv(a.out/'gravity_components.csv',diagnostics)
+        dump_csv(a.out/'bias_components.csv',diagnostics)
 
 
-def gravity_metrics(path,mode,duration):
+def bias_metrics(path,mode,duration):
     with path.open(newline='',encoding='utf-8-sig') as f: rows=list(csv.DictReader(f))
     rows=[r for r in rows if 1-TOL<=float(r['time_s'])<duration-TOL]
     expected=round((duration-1)/STEP)*((2*10)+(8*5))
-    require(len(rows)==expected,'Missing gravity diagnostic rows')
+    require(len(rows)==expected,'Missing bias diagnostic rows')
     keys=['gravity_Nm','coriolis_Nm','contact_Nm','velocity_Nm','removed_Nm','tau_before_Nm','tau_after_Nm']
     out={}
     for k in keys:
@@ -215,19 +218,22 @@ def gravity_metrics(path,mode,duration):
         out[k.replace('_Nm','_rms_Nm')]=rms(vals)
         out[k.replace('_Nm','_peak_Nm')]=max(map(abs,vals))
     for r in rows:
-        require(r['gravity_mode']==mode,'Wrong ablation mode')
-        g=float(r['gravity_Nm']); removed=float(r['removed_Nm'])
-        require(abs(removed-(g if mode=='off' else 0.))<1e-9 and abs(float(r['tau_before_Nm'])-removed-float(r['tau_after_Nm']))<1e-9,'Gravity removal mismatch')
+        require(r['bias_mode']==mode,'Wrong ablation mode')
+        g=float(r['gravity_Nm'])+float(r['coriolis_Nm']); removed=float(r['removed_Nm'])
+        require(abs(removed-(g if mode=='off' else 0.))<1e-9 and abs(float(r['tau_before_Nm'])-removed-float(r['tau_after_Nm']))<1e-9,'Dynamics bias removal mismatch')
+        expected_tau=float(r['contact_Nm'])+float(r['velocity_Nm'])+(g if mode=='on' else 0.)
+        require(abs(expected_tau-float(r['tau_after_Nm']))<1e-9,'Contact/velocity retention mismatch')
     return out
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--vx',type=float,nargs='+',default=[.02,.06]); p.add_argument('--duration',type=float,default=6.)
+    p.add_argument('--vx',type=float,nargs='+',default=[.02,.06]); p.add_argument('--duration',type=float,choices=[6.],default=6.)
     p.add_argument('--headless',action='store_true'); p.add_argument('--view-speed',type=float,default=.5)
     p.add_argument('--view-hold',type=float,default=3.); p.add_argument('--out',type=Path); p.add_argument('--dry-run',action='store_true')
     p.add_argument('--timeout',type=float,default=300.)
     p.add_argument('--worker',action='store_true',help=argparse.SUPPRESS)
-    p.add_argument('--gravity',choices=['on','off'],default='on',help=argparse.SUPPRESS)
+    p.add_argument('--compare',action='store_true',help='Also rerun TH1 baseline (gravity and Coriolis ON)')
+    p.add_argument('--bias',choices=['on','off'],default='off',help=argparse.SUPPRESS)
     a=p.parse_args(); root=Path(__file__).resolve().parent; src=root/'main copy'
     if not (src/'run.py').is_file(): p.error('Place script in repo root')
     if not a.vx or len(set(a.vx))!=len(a.vx) or any(not math.isfinite(v) or not 0<v<=.06 for v in a.vx): p.error('Use distinct vx in (0, .06]')
@@ -236,7 +242,8 @@ def main():
     if a.worker:
         if a.out is None or len(a.vx)!=1: p.error('Invalid child arguments')
         worker(a); return 0
-    out=(a.out or src/'gravity_ff_results'/datetime.now().strftime('%Y%m%d_%H%M%S_%f')).resolve()
+    out=(a.out or src/'bias_ff_results'/datetime.now().strftime('%Y%m%d_%H%M%S_%f')).resolve()
+    modes=('on','off') if a.compare else ('off',)
     source_names=['config.py','swing_trajectory.py','walking_controller.py','test_walking_controller.py','dynamics_feedforward.py','inverse_bam.py','standing_controller.py']
     snapshot={name:(src/name).read_bytes() for name in source_names}
     if not a.dry_run:
@@ -245,18 +252,18 @@ def main():
         git=subprocess.run(['git','rev-parse','HEAD'],cwd=root,capture_output=True,text=True)
         (out/'manifest.json').write_text(json.dumps(dict(commit=git.stdout.strip() if git.returncode==0 else None,
             sha256={k:hashlib.sha256(b).hexdigest() for k,b in snapshot.items()},vx=a.vx,duration=a.duration,gui=not a.headless,
-            view_speed=a.view_speed,view_hold=a.view_hold,eval_start_s=1,lookahead=1,gravity_modes=["on","off"],touchdown_debounce_samples=4,
-            note="Both variants compute scratch gravity for diagnostic parity; controller timing includes this overhead."),indent=2))
+            view_speed=a.view_speed,view_hold=a.view_hold,eval_start_s=1,lookahead=1,gravity_modes=list(modes),coriolis_modes=list(modes),bias_modes=list(modes),touchdown_debounce_samples=4,
+            note="Gravity and Coriolis are both disabled in TH4; physical gravity and MPC unchanged. Scratch gravity diagnostics are included in timing."),indent=2))
     rows=[]; env=os.environ.copy(); failed=False
     for key in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','NUMEXPR_NUM_THREADS','VECLIB_MAXIMUM_THREADS'): env[key]='1'
     for v in a.vx:
-        for mode in ('on','off'):
-            folder=out/f'gravity_{mode}_{v*1000:g}mmps'
-            cmd=[sys.executable,str(Path(__file__).resolve()),'--worker','--gravity',mode,'--vx',str(v),'--duration',str(a.duration),'--out',str(folder),'--view-speed',str(a.view_speed),'--view-hold',str(a.view_hold)]
+        for mode in modes:
+            folder=out/f'bias_{mode}_{v*1000:g}mmps'
+            cmd=[sys.executable,str(Path(__file__).resolve()),'--worker','--bias',mode,'--vx',str(v),'--duration',str(a.duration),'--out',str(folder),'--view-speed',str(a.view_speed),'--view-hold',str(a.view_hold)]
             if a.headless: cmd.append('--headless')
-            print(f'\n[GRAVITY {mode.upper()}] vx={v:g} m/s',flush=True)
+            print(f'\n[DYNAMICS BIAS {mode.upper()}] vx={v:g} m/s',flush=True)
             if a.dry_run: print(subprocess.list2cmdline(cmd)); continue
-            folder.mkdir(); row=dict(gravity_ff=mode,vx_mps=v,status='error',folder=str(folder))
+            folder.mkdir(); row=dict(gravity_ff=mode,coriolis_ff=mode,bias_ff=mode,vx_mps=v,status='error',folder=str(folder))
             try:
                 require(all((src/k).read_bytes()==b for k,b in snapshot.items()),'Source changed during sweep')
                 with (folder/'run.log').open('w',encoding='utf-8') as f:
@@ -270,7 +277,7 @@ def main():
                     row['status']='incomplete'; raise ValueError('Incomplete simulation: '+j['stop'])
                 stem=files[0].name.removesuffix('_summary.json')
                 row.update(control_metrics(folder/(stem+'_control.csv'),1,a.duration))
-                row.update(gravity_metrics(folder/'gravity_components.csv',mode,a.duration))
+                row.update(bias_metrics(folder/'bias_components.csv',mode,a.duration))
                 row.update(physics_metrics(folder/(stem+'_physics.csv'),a.duration,folder/'step_events.csv'))
                 row['distance_rel_error']=abs(j['dx_m']-j['request_m'])/abs(j['request_m']); row['status']='ok'
                 print(f"DSP={row['dsp_match']:.2%} SSP={row['ssp_match']:.2%} swing Z RMSE={row['swing_z_rmse_mm']:.3f} mm; touchdown observed {row['touchdown_observed_steps']}/{row['event_steps']}",flush=True)
@@ -279,14 +286,14 @@ def main():
             rows.append(row); dump_csv(out/'comparison.csv',rows)
     if a.dry_run: return 0
     pairs=[]
-    keys=['gravity_rms_Nm','gravity_peak_Nm','coriolis_rms_Nm','contact_rms_Nm','velocity_rms_Nm','removed_rms_Nm','tau_after_rms_Nm','stance_torque_rmse_Nm','swing_z_rmse_mm','swing_xyz_rmse_mm','end_ssp_z_abs_error_mean_mm','last_swing_cmd_landing_gap_mean_mm','dsp_match','ssp_match','median_dsp_overlap_ms','touchdown_observed_steps','touchdown_abs_delay_median_ms','touchdown_missing_by_dsp_end_steps','rmse_vx_mps','rmse_cycle_mean_vx_mps','distance_rel_error','max_tilt_deg','rmse_fz_N','controller_p95_ms']
+    keys=['gravity_rms_Nm','gravity_peak_Nm','coriolis_rms_Nm','coriolis_peak_Nm','contact_rms_Nm','velocity_rms_Nm','removed_rms_Nm','tau_after_rms_Nm','stance_torque_rmse_Nm','swing_z_rmse_mm','swing_xyz_rmse_mm','end_ssp_z_abs_error_mean_mm','last_swing_cmd_landing_gap_mean_mm','dsp_match','ssp_match','median_dsp_overlap_ms','touchdown_observed_steps','touchdown_abs_delay_median_ms','touchdown_missing_by_dsp_end_steps','rmse_vx_mps','rmse_cycle_mean_vx_mps','distance_rel_error','max_tilt_deg','rmse_fz_N','controller_p95_ms']
     for v in a.vx:
         rr=[r for r in rows if r['vx_mps']==v and r['status']=='ok']
         if len(rr)!=2: continue
-        x=next(r for r in rr if r['gravity_ff']=='on'); y=next(r for r in rr if r['gravity_ff']=='off')
+        x=next(r for r in rr if r['bias_ff']=='on'); y=next(r for r in rr if r['bias_ff']=='off')
         for key in keys:
             z0,z1=x.get(key),y.get(key)
-            pairs.append(dict(vx_mps=v,metric=key,gravity_on=z0,gravity_off=z1,delta_off_minus_on=z1-z0 if z0 is not None and z1 is not None else None))
+            pairs.append(dict(vx_mps=v,metric=key,bias_on=z0,bias_off=z1,delta_off_minus_on=z1-z0 if z0 is not None and z1 is not None else None))
     dump_csv(out/'paired_metrics.csv',pairs)
     print('\nResults:',out,flush=True); return int(failed)
 
