@@ -1,0 +1,36 @@
+{
+  "commit": "ef13ef889c2c660914a1d7d77c6fdd931fb1079a",
+  "config_sha256": "e6eb98656d7b5943390e8d71ab745a1e7b3d062ad544e9337320fe89559dfe63",
+  "python": "C:\\Users\\pc\\miniconda3\\envs\\duck_walker\\python.exe",
+  "cases": [
+    [
+      "TH1",
+      40,
+      160
+    ],
+    [
+      "TH2",
+      20,
+      180
+    ],
+    [
+      "TH3",
+      60,
+      140
+    ],
+    [
+      "TH4",
+      80,
+      120
+    ]
+  ],
+  "vx": [
+    0.02,
+    0.06
+  ],
+  "duration": 6.0,
+  "gui": true,
+  "view_speed": 0.5,
+  "view_hold": 3.0,
+  "timeout_s": 300.0
+}

@@ -1,0 +1,76 @@
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.02 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+GUI: green=measured CoM; cyan=CoM reference; orange=desired Fz; blue=measured Fz.
+GUI: speed=0.5x (maximum); close window to stop and save partial results.
+
+Walk: dx 67.57/112.00 mm | dy -1.15 mm | max tilt 5.01 deg
+SSP match 95.81% | DSP match 3.25% | both loaded after 1s (up to 6s): 1/10000
+QP P95 11.73 ms | controller P95 17.57 ms | overruns 8/300
+completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
+{
+  "stop": "completed",
+  "time_s": 5.999999999999394,
+  "hz": 50,
+  "vx_mps": 0.02,
+  "dsp_ms": 40.0,
+  "ssp_ms": 160.0,
+  "height_mm": 8.0,
+  "emf": 0.8,
+  "velocity_gain": 2.0,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "discretization": "euler",
+  "split": false,
+  "ik_base": "nominal",
+  "swing_lookahead": 1,
+  "gui": true,
+  "control_samples": 300,
+  "physics_samples": 12000,
+  "lipm_dt_s": 0.02,
+  "lipm_steps": 40,
+  "lipm_horizon_s": 0.8,
+  "srbd_dt_s": 0.02,
+  "srbd_steps": 10,
+  "srbd_horizon_s": 0.2,
+  "request_m": 0.1119999999999879,
+  "dx_m": 0.06757269548299151,
+  "dy_m": -0.0011495426795306595,
+  "max_tilt_deg": 5.00550809675271,
+  "rmse_vx_mps": 0.026192874375146134,
+  "rmse_cycle_mean_vx_mps": 0.009844992575991987,
+  "com_ref_rmse_m": [
+    0.03027359635072781,
+    0.006148286185961581,
+    0.0014784304789252545
+  ],
+  "rmse_fz_N": 5.310666713427321,
+  "wrench_rmse_components": [
+    1.2647892444224567,
+    2.5523845052249516,
+    5.310666713427309,
+    0.016364440063436694,
+    0.21313680138098223,
+    0.06663894903325782
+  ],
+  "stance_torque_rmse_Nm": 0.2568062640111336,
+  "contact_match": 0.773,
+  "dsp_match": 0.0325,
+  "ssp_match": 0.958125,
+  "dsp_match_1to6s": 0.0005,
+  "ssp_match_1to6s": 1.0,
+  "both_gt1N_1to6s": 1,
+  "neither_gt1N_1to6s": 0,
+  "physics_samples_1to6s": 10000,
+  "qp_max_violation": 2.0523510099075087e-05,
+  "qp_p95_ms": 11.729909999303345,
+  "controller_median_ms": 15.239300000757794,
+  "controller_p95_ms": 17.571659999885014,
+  "controller_overruns": 8,
+  "max_q_jump_deg": 9.200319368468028,
+  "stance_pwm_cmd_saturated_fraction": 0.0,
+  "stance_angle_clip_fraction": 0.0,
+  "stance_infeasible_fraction": 0.0,
+  "walking_diagnostic_pass": true
+}
+Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\contact_schedule_results\20261213_191451_066496\TH1_D40_S160_20mmps
