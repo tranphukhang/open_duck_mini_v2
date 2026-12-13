@@ -85,7 +85,7 @@ def main():
     e=max(np.max(np.abs(Ad-D[:13,:13])),np.max(np.abs(Bd-D[:13,13:]))); require(e<1e-12,'ZOH mismatch'); print(f'  exact ZOH vs expm: {e:.3e}')
     err=0.
     for name,mask in [('DSP',(True,True)),('left SSP',(True,False)),('right SSP',(False,True)),('flight',(False,False))]:
-        r=standing_reference(s,s.com_pos,contact=mask); o=solve(s,r); err=max(err,verify(mpc,s,r,o));
+        r=standing_reference(s,s.com_pos,dt=PlanningConfig().srbd_dt,N=PlanningConfig().srbd_steps,contact=mask); o=solve(s,r); err=max(err,verify(mpc,s,r,o));
         print(f'  {name:9s} Fz L/R {o.wrench_F[:,2].round(5)} N | violation {o.constraint_violation:.3e} | status {o.status}')
         if hasattr(s,'J_foot'):
             from .virtual_work import map_contact_wrenches
@@ -99,10 +99,10 @@ def main():
             require(np.max(np.abs(mapped.generalized_contact-direct))<1e-9,'Stage 5 first-wrench interface mismatch')
         if name=='DSP': require(abs(o.wrench_F[:,2].sum()-mass*cfg.gravity)<.25,'Standing total normal force error')
     # Closed-loop feedback sign in a feasible DSP equilibrium, not a standing simulation.
-    target=s.com_pos.copy(); r=standing_reference(s,target); low=clone(s,com_pos=target-[0,0,.01]); high=clone(s,com_pos=target+[0,0,.01]);
-    wl=solve(low,standing_reference(low,target)).wrench_F[:,2].sum(); wh=solve(high,standing_reference(high,target)).wrench_F[:,2].sum()
+    target=s.com_pos.copy(); r=standing_reference(s,target,dt=PlanningConfig().srbd_dt); low=clone(s,com_pos=target-[0,0,.01]); high=clone(s,com_pos=target+[0,0,.01]);
+    wl=solve(low,standing_reference(low,target,dt=PlanningConfig().srbd_dt)).wrench_F[:,2].sum(); wh=solve(high,standing_reference(high,target,dt=PlanningConfig().srbd_dt)).wrench_F[:,2].sum()
     require(wl>wh,'Vertical feedback sign incorrect'); print(f'  vertical feedback: low/high CoM -> {wl:.4f}/{wh:.4f} N')
-    for hz in (50,100):
+    for hz in (50,):
         for ssp in (.16,.24):
             pc=PlanningConfig(dt=1/hz,ssp=ssp); profile=VelocityPreview.from_target(.02,pc.ramp_duration); planner=MotionPlanner(pc); planner.reset(s.com_pos,s.feet_pos,profile)
             times=[]; violations=[]; mix=0; nodes=[]

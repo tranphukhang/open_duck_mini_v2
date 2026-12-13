@@ -2,7 +2,7 @@
 All preview arrays include t_k; SRBD intervals use contact at start, CoM at end.
 No measured feedback after reset, no CP/WBIK/BAM or dynamics.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import numpy as np
 from .config import PlanningConfig
 from .contact_scheduler import ContactScheduler
@@ -28,7 +28,8 @@ class MotionPreview:
     stance: np.ndarray
     step: np.ndarray
     srbd_indices: np.ndarray
-    jerk: np.ndarray # one per interval, not node
+    jerk: np.ndarray # mean jerk per control interval (diagnostic)
+    jerk_substeps: np.ndarray # (control intervals, lipm_substeps, 2), exact planned inputs
     def srbd_reference(self):
         """10 interval starts and ends for baseline SRBD; full grid also exposed.
         Contact changes inside a coarse interval are flagged for future splitting.
@@ -45,6 +46,9 @@ class MotionPlanner:
         self.cfg=cfg; self.floor_z=float(floor_z)
         self.scheduler=ContactScheduler(cfg); self.footsteps=FootstepPlanner(cfg,floor_z)
         self.zmp_generator=ZMPGenerator(cfg); self.lipm=LIPMMPC(cfg); self.tick=None
+        # Internal reference grid only. Never changes the external control clock.
+        fine=replace(cfg,dt=cfg.lipm_dt)
+        self.fine_scheduler=ContactScheduler(fine); self.fine_zmp=ZMPGenerator(fine)
     def reset(self,com_pos,feet_pos,profile,*,com_vel=None):
         p=np.asarray(com_pos,dtype=float); v=np.zeros(3) if com_vel is None else np.asarray(com_vel,dtype=float)
         if p.shape!=(3,) or v.shape!=(3,) or not np.isfinite(np.r_[p,v]).all(): raise ValueError('Invalid initial CoM')
@@ -55,11 +59,15 @@ class MotionPlanner:
     def preview(self,profile):
         if self.tick is None: raise RuntimeError('Reset planner first')
         self._check_profile(profile); c=self.cfg; M=c.preview_ticks; N=c.horizon_ticks
-        ticks=np.arange(self.tick,self.tick+M+N,dtype=int)
+        r=c.lipm_substeps; fine_start=self.tick*r
+        fine_ticks=np.arange(fine_start,fine_start+M*r+N,dtype=int)
+        fine_phases=self.fine_scheduler.preview(fine_start,fine_ticks-fine_start)
+        plans=self.footsteps.future(self.current,fine_phases[-1].step,profile)
+        zfine=self.fine_zmp.generate(plans,fine_phases); vrfine=profile.xy(fine_ticks*c.lipm_dt)
+        xs,us=self.lipm.rollout(self.state,zfine[1:],vrfine[1:],M)
+        ticks=np.arange(self.tick,self.tick+M+1,dtype=int)
         phases=self.scheduler.preview(self.tick,ticks-self.tick)
-        plans=self.footsteps.future(self.current,phases[-1].step,profile)
-        z=self.zmp_generator.generate(plans,phases); vr=profile.xy(ticks*c.dt)
-        xs,us=self.lipm.rollout(self.state,z[1:],vr[1:],M)
+        z=zfine[:M*r+1:r]; vr=vrfine[:M*r+1:r]
         p=np.column_stack((xs[:,:,0],np.full(M+1,self.floor_z+c.com_height)))
         v=np.column_stack((xs[:,:,1],np.zeros(M+1))); a=np.column_stack((xs[:,:,2],np.zeros(M+1)))
         phases=phases[:M+1]; samples=[self.footsteps.sample(plans[s.step-self.current.step],s) for s in phases]
@@ -69,7 +77,7 @@ class MotionPlanner:
             np.stack([s.contact for s in phases]),feet,fp,fv,fa,
             np.stack([plans[s.step-self.current.step].landing for s in phases]),
             np.array([s.stance for s in phases]),np.array([s.step for s in phases]),
-            np.arange(c.srbd_steps+1)*c.ticks(c.srbd_dt),us)
+            np.arange(c.srbd_steps+1)*c.ticks(c.srbd_dt),us.mean(axis=1),us)
     def advance(self,profile):
         """Return preview at t_k, then commit exactly one step to t_(k+1)."""
         out=self.preview(profile)

@@ -36,7 +36,7 @@ def command_at(t, com_home, feet_home, case, side=0, height=.008, lift_duration=
 
 
 class StandingController:
-    def __init__(self,model,data,actuator,*,cfg=SRBDConfig(),back_emf=.8,velocity_gain=2.,ik_base='nominal',dt=.04,N=10):
+    def __init__(self,model,data,actuator,*,cfg=SRBDConfig(),back_emf=.8,velocity_gain=2.,ik_base='nominal',dt=.02,N=10):
         from .dynamics_feedforward import StanceTorqueController
         from .inverse_bam import InverseBAM
         from .analytical_ik import AnalyticalSwingIK

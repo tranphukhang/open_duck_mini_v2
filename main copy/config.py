@@ -12,8 +12,9 @@ class PlanningConfig:
     swing_height: float = .008
     com_height: float = .18035  # above floor, not base height
     gravity: float = 9.81
-    lipm_horizon: float = 1.6
-    srbd_dt: float = .04
+    lipm_dt: float = .01
+    lipm_horizon: float = .8
+    srbd_dt: float = .02
     srbd_steps: int = 10
     q_zmp: float = 1.
     q_vel: float = 1e-3
@@ -23,12 +24,14 @@ class PlanningConfig:
 
     def __post_init__(self):
         vals=(self.dt,self.dsp,self.ssp,self.step_width,self.com_height,self.gravity,
-              self.lipm_horizon,self.srbd_dt,self.r_jerk,self.max_vx,self.ramp_duration)
+              self.lipm_dt,self.lipm_horizon,self.srbd_dt,self.r_jerk,self.max_vx,self.ramp_duration)
         if not all(math.isfinite(x) and x>0 for x in vals): raise ValueError('Positive finite configuration required')
         if not all(math.isfinite(x) and x>=0 for x in (self.swing_height,self.q_zmp,self.q_vel)): raise ValueError('Invalid weights/height')
         if not isinstance(self.srbd_steps,int) or self.srbd_steps<1: raise ValueError('Invalid SRBD steps')
-        for x in (self.dsp,self.ssp,self.lipm_horizon,self.srbd_dt): self.ticks(x)
-        if self.preview_ticks>self.horizon_ticks: raise ValueError('SRBD preview exceeds LIPM horizon')
+        for x in (self.dsp,self.ssp,self.srbd_dt): self.ticks(x)
+        _=self.lipm_substeps; _=self.horizon_ticks
+        if self.preview_ticks*self.dt>self.lipm_horizon+1e-9: raise ValueError('SRBD preview exceeds LIPM horizon')
+        if self.horizon_ticks<self.lipm_substeps: raise ValueError('LIPM horizon shorter than control period')
 
     def ticks(self,seconds):
         n=round(seconds/self.dt)
@@ -43,6 +46,14 @@ class PlanningConfig:
     @property
     def gait_period(self): return 2*self.step_ticks*self.dt
     @property
-    def horizon_ticks(self): return self.ticks(self.lipm_horizon)
+    def lipm_substeps(self):
+        n=round(self.dt/self.lipm_dt)
+        if n<1 or abs(n*self.lipm_dt-self.dt)>1e-9: raise ValueError('Control dt must be a multiple of LIPM dt')
+        return n
+    @property
+    def horizon_ticks(self):
+        n=round(self.lipm_horizon/self.lipm_dt)
+        if n<1 or abs(n*self.lipm_dt-self.lipm_horizon)>1e-9: raise ValueError('Invalid LIPM prediction horizon')
+        return n
     @property
     def preview_ticks(self): return self.ticks(self.srbd_dt)*self.srbd_steps

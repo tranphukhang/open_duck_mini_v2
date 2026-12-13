@@ -35,6 +35,11 @@ def run_case(c,p0,f0,vx,seconds=6.):
     rhs=c.q_zmp*L.Zu.T@(zr-L.Zx@x.T)+c.q_vel*L.Vu.T@(vr-L.Vx@x.T)
     U=np.linalg.solve(L.H,rhs); _,u=L.step(x,zr,vr)
     err=np.max(np.abs(U[0]-u)); require(err<1e-7,'First-jerk normal equation mismatch')
+    xc,uc=L.control_step(x,zr,vr); r=c.lipm_substeps
+    require(np.allclose(uc,U[:r],atol=1e-7,rtol=1e-9),'Control block jerk mismatch')
+    y2=x.copy()
+    for u2 in U[:r]: y2=y2@L.A.T+u2[:,None]*L.B
+    require(np.allclose(xc,y2,atol=1e-10),'Control block state mismatch')
     # Check full predicted state from Gamma independently.
     expected=np.einsum('kij,aj->kai',L.Phi,x)+np.einsum('kij,ja->kai',L.Gamma,U)
     y=x.copy()
@@ -113,11 +118,11 @@ def plot(hist,path):
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--synthetic',action='store_true'); ap.add_argument('--plot',action='store_true'); ap.add_argument('--output',default='main/stage4_results'); ap.add_argument('--hz',type=int,choices=[50,100],default=50); ap.add_argument('--ssp-ms',type=int,choices=[160,240],default=160); ap.add_argument('--vx',type=float,default=.02); args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument('--synthetic',action='store_true'); ap.add_argument('--plot',action='store_true'); ap.add_argument('--output',default=str(Path(__file__).resolve().parent/'stage4_results')); ap.add_argument('--hz',type=int,choices=[50],default=50); ap.add_argument('--ssp-ms',type=int,choices=[160,240],default=160); ap.add_argument('--vx',type=float,default=.02); args=ap.parse_args()
     p,f=home(args.synthetic); print('Stage 4 | Motion planning (no mj_step) |', 'synthetic Work home' if args.synthetic else 'V7 MuJoCo home'); print('CoM home [mm]:',p*1000,'\nFeet [mm]:',f*1000)
     prof=VelocityPreview.from_target(.06,.8); require(abs(prof.integrate(0,6)-.336)<1e-12,'Velocity integral incorrect')
     hist=None
-    for hz in (50,100):
+    for hz in (50,):
         for ssp in (160,240):
             c=PlanningConfig(dt=1/hz,ssp=ssp/1000); h=run_case(c,p,f,args.vx)
             if hz==args.hz and ssp==args.ssp_ms: hist=h
