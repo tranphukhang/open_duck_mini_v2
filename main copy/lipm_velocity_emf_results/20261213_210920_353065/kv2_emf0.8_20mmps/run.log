@@ -1,0 +1,16 @@
+C:\Users\pc\miniconda3\envs\duck_walker\python.exe -u -m "main copy.run" --hz 50 --vx 0.02 --duration 6 --dsp-ms 40 --ssp-ms 160 --height-mm 8 --velocity-gain 2.0 --emf 0.8 --qy 15 --qvy 1 --discretization euler --ik-base nominal --swing-lookahead 1 --out "E:\TPK\conda_env\open_duck_mini_v2\main copy\lipm_velocity_emf_results\20261213_210920_353065\kv2_emf0.8_20mmps" --plot
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.02 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "E:\TPK\conda_env\open_duck_mini_v2\main copy\run.py", line 4, in <module>
+    if __name__=='__main__': main()
+                             ^^^^^^
+  File "E:\TPK\conda_env\open_duck_mini_v2\main copy\test_walking_controller.py", line 159, in main
+    run(args,cfg)
+  File "E:\TPK\conda_env\open_duck_mini_v2\main copy\test_walking_controller.py", line 75, in run
+    bam.update(); mj.mj_step(m,d); mj.mj_forward(m,d)
+                  ^^^^^^^^^^^^^^^
+KeyboardInterrupt

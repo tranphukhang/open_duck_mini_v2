@@ -1,0 +1,75 @@
+C:\Users\pc\miniconda3\envs\duck_walker\python.exe -u -m "main copy.run" --hz 50 --vx 0.02 --duration 6 --dsp-ms 40 --ssp-ms 160 --height-mm 8 --velocity-gain 2.5 --emf 0.6 --qy 15 --qvy 1 --discretization euler --ik-base nominal --swing-lookahead 1 --out "E:\TPK\conda_env\open_duck_mini_v2\main copy\lipm_velocity_emf_results\20261213_211033_922669\kv2.5_emf0.6_20mmps" --plot
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.02 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+
+Walk: dx 101.84/112.00 mm | dy 1.96 mm | max tilt 4.80 deg
+SSP match 95.70% | DSP match 3.21% | both loaded after 1s (up to 6s): 1/10000
+QP P95 13.37 ms | controller P95 20.27 ms | overruns 21/300
+completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
+{
+  "stop": "completed",
+  "time_s": 5.999999999999394,
+  "hz": 50,
+  "vx_mps": 0.02,
+  "dsp_ms": 40.0,
+  "ssp_ms": 160.0,
+  "height_mm": 8.0,
+  "emf": 0.6,
+  "velocity_gain": 2.5,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "discretization": "euler",
+  "split": false,
+  "ik_base": "nominal",
+  "swing_lookahead": 1,
+  "gui": false,
+  "control_samples": 300,
+  "physics_samples": 12000,
+  "lipm_dt_s": 0.02,
+  "lipm_steps": 40,
+  "lipm_horizon_s": 0.8,
+  "srbd_dt_s": 0.02,
+  "srbd_steps": 10,
+  "srbd_horizon_s": 0.2,
+  "request_m": 0.1119999999999879,
+  "dx_m": 0.10183751253168019,
+  "dy_m": 0.0019556830809659997,
+  "max_tilt_deg": 4.8018780913792405,
+  "rmse_vx_mps": 0.019623944027742684,
+  "rmse_cycle_mean_vx_mps": 0.006673006673061188,
+  "com_ref_rmse_m": [
+    0.010784185943076183,
+    0.004830542877376634,
+    0.0014133417534961832
+  ],
+  "rmse_fz_N": 4.83206257412151,
+  "wrench_rmse_components": [
+    1.216706677426155,
+    2.803749505522609,
+    4.832062574121574,
+    0.01447058920241427,
+    0.23140224906912413,
+    0.07794922967232838
+  ],
+  "stance_torque_rmse_Nm": 0.2651099364654715,
+  "contact_match": 0.772,
+  "dsp_match": 0.03208333333333333,
+  "ssp_match": 0.9569791666666667,
+  "dsp_match_1to6s": 0.0005,
+  "ssp_match_1to6s": 0.999625,
+  "both_gt1N_1to6s": 1,
+  "neither_gt1N_1to6s": 0,
+  "physics_samples_1to6s": 10000,
+  "qp_max_violation": 2.0715628701392976e-05,
+  "qp_p95_ms": 13.369390000116255,
+  "controller_median_ms": 17.462049998357543,
+  "controller_p95_ms": 20.273464997626434,
+  "controller_overruns": 21,
+  "max_q_jump_deg": 9.311405173587628,
+  "stance_pwm_cmd_saturated_fraction": 0.0,
+  "stance_angle_clip_fraction": 0.0,
+  "stance_infeasible_fraction": 0.0,
+  "walking_diagnostic_pass": true
+}
+Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\lipm_velocity_emf_results\20261213_211033_922669\kv2.5_emf0.6_20mmps
