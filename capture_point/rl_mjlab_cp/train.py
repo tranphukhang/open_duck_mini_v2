@@ -12,11 +12,6 @@ from torch.utils.tensorboard import SummaryWriter
 from mjlab.utils.torch import configure_torch_backends
 
 from .env import ModelBasedEnv, validate_policy_env
-from .terrain_cfg import TERRAIN_MODES
-from .terrain_curriculum import (
-    TerrainCurriculumClock, rough_probability, FLAT_WARMUP_ITERATIONS,
-    MIXED_FULL_ITERATION, MAX_ROUGH_PROBABILITY,
-)
 
 from .rewards import cp_constraint_violations
 from .adaptive_action import (
@@ -52,9 +47,24 @@ DEVICE = "cuda:0"
 DEFAULT_NUM_ENVS = 512
 DEFAULT_LOG_ROOT = "logs/rsl_rl"
 
-# Training terrain is configured here, not through CLI flags.
-TRAIN_TERRAIN_MODE = "flat"
-TRAIN_TERRAIN_CURRICULUM = False
+class RolloutClock:
+    """Count PPO rollouts for diagnostics only; no curriculum or schedules."""
+
+    def __init__(self, iteration, steps_per_iteration):
+        self.iteration = int(iteration)
+        self.steps_per_iteration = int(steps_per_iteration)
+        self.step_in_iteration = 0
+        if self.iteration < 0 or self.steps_per_iteration < 1:
+            raise ValueError("Invalid diagnostics clock")
+
+    def advance(self):
+        self.step_in_iteration += 1
+        if self.step_in_iteration == self.steps_per_iteration:
+            completed = self.iteration
+            self.iteration += 1
+            self.step_in_iteration = 0
+            return completed
+        return None
 
 
 class GainRolloutStats:
@@ -142,7 +152,7 @@ class GainRolloutStats:
 
 
 class TrainingVecEnv(RslRlVecEnvWrapper):
-    """Fixed rewards; compact diagnostics and optional terrain clock.
+    """Fixed rewards; compact rollout-level training diagnostics.
 
     Gait reward snapshots diagnostics before reset without changing its score.
     Gain statistics still use the executed Model-Based output.
@@ -156,15 +166,11 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.diagnostic_actor = None
         super().__init__(env, clip_actions=clip_actions)
 
-    def _apply_schedule(self):
-        if TRAIN_TERRAIN_CURRICULUM:
-            self.unwrapped.terrain_rough_probability = self.clock.probability
-
-    def enable_curricula(self, writer, steps_per_iteration, start_iteration,
+    def enable_diagnostics(self, writer, steps_per_iteration, start_iteration,
                          resume=False, actor=None):
         if self.clock is not None:
-            raise RuntimeError("Training curricula already enabled")
-        self.clock = TerrainCurriculumClock(
+            raise RuntimeError("Training diagnostics already enabled")
+        self.clock = RolloutClock(
             int(start_iteration), int(steps_per_iteration))
         self.writer = writer
         if actor is None:
@@ -177,8 +183,7 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
         self.sums = torch.zeros(19, device=self.device, dtype=torch.float32)
-        self._apply_schedule()
-        # Restore terrain clock before initial resumed episodes and observations.
+        # Preserve the existing fresh-episode reset when resuming.
         if resume:
             self.reset()
         print(f"Diagnostics: iteration {self.clock.iteration}, fixed rewards={REWARD_WEIGHTS}")
@@ -228,7 +233,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             self._log_rollout(completed)
             self.sums.zero_()
             self.gain_stats.reset()
-            self._apply_schedule()
         return result
 
     def _log_rollout(self, iteration):
@@ -257,12 +261,6 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         ):
             if a[3] > 0:
                 logs[name] = numerator / a[3]
-        if TRAIN_TERRAIN_MODE == "mixed":
-            # The clock has advanced; use the iteration just completed.
-            logs["Curriculum/rough_probability"] = (
-                rough_probability(iteration) if TRAIN_TERRAIN_CURRICULUM else 0.5)
-            logs["Curriculum/rough_env_ratio"] = (
-                self.unwrapped.scene.terrain.terrain_types == 1).float().mean().item()
         logs.update(self.gain_stats.logs())
         for name, value in logs.items():
             self.writer.add_scalar(name, value, iteration)
@@ -306,11 +304,6 @@ def parse_args():
 
     args = parser.parse_args()
 
-    if TRAIN_TERRAIN_MODE not in TERRAIN_MODES:
-        parser.error("Invalid TRAIN_TERRAIN_MODE in train.py")
-    if TRAIN_TERRAIN_CURRICULUM and TRAIN_TERRAIN_MODE != "mixed":
-        parser.error("TRAIN_TERRAIN_CURRICULUM requires mixed terrain")
-
     if args.num_envs < 1 or args.max_iterations < 1:
         parser.error(
             "num-envs and max-iterations must be positive."
@@ -348,8 +341,6 @@ def main():
 
     cfg = get_env_cfg(
         num_envs=args.num_envs,
-        terrain_mode=TRAIN_TERRAIN_MODE,
-        terrain_curriculum=TRAIN_TERRAIN_CURRICULUM,
     )
 
     cfg.seed = args.seed
@@ -406,11 +397,7 @@ def main():
         f"vx range: {VX_RANGE}"
     )
 
-    print(f"Terrain: {TRAIN_TERRAIN_MODE}")
-    if TRAIN_TERRAIN_CURRICULUM:
-        print(f"Terrain curriculum: flat warmup={FLAT_WARMUP_ITERATIONS}, "
-              f"full mixed={MIXED_FULL_ITERATION}, "
-              f"max rough probability={MAX_ROUGH_PROBABILITY:g}")
+    print("Terrain: flat")
     print(f"Actor observations: {OBS_DIM}")
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 
@@ -576,7 +563,7 @@ def main():
             filename_suffix=".adaptive",
         )
 
-        wrapped.enable_curricula(
+        wrapped.enable_diagnostics(
             writer=diagnostic_writer,
             steps_per_iteration=agent.num_steps_per_env,
             start_iteration=runner.current_learning_iteration,

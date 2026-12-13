@@ -18,12 +18,9 @@ from mjlab.scene import SceneCfg
 from mjlab.sensor import ContactSensorCfg, ContactMatch
 from mjlab.sim import MujocoCfg, SimulationCfg
 
-from .terrain_cfg import (
-    GROUND_FRICTION,
-    get_terrain_cfg,
-    reset_robot_on_terrain,
-    out_of_terrain_patch,
-)
+from mjlab.terrains import TerrainEntityCfg
+from mjlab.utils.spec_config import GeomCfg
+from .bam_actuator import reset_robot_to_home
 
 from .robot_cfg import (
     ROBOT_NAME,
@@ -54,6 +51,7 @@ from .observations import (
     gait_phase,
     previous_requested_action,
     com_lin_vel_xy,
+    com_support_pos_xy,
     actual_foot_contacts,
     reference_foot_contacts,
 )
@@ -80,6 +78,7 @@ CONTROL_FREQ = 1.0 / CONTROL_DT
 
 EPISODE_LENGTH_S = 15.0
 ENV_SPACING = 2.0
+GROUND_FRICTION = 0.60
 
 # Training-only external force disturbance. Nominal values match
 # model_based/run.py; each reset samples one independent pulse.
@@ -123,6 +122,7 @@ OBS_DIM = (
     + 2               # Gait phase
     + ACTION_DIM      # Previous requested action (2)
     + 2               # Actual CoM velocity XY (world)
+    + 2               # Actual CoM XY relative to scheduled support
 )
 
 CRITIC_OBS_DIM = (
@@ -172,7 +172,21 @@ def get_sim_cfg():
 # 6. TERRAIN CONFIGURATION
 # ==========================================================
 
-# Terrain configuration is defined in terrain_cfg.py.
+def get_terrain_cfg():
+    """Unbounded flat plane only; same collision configuration as v3 flat."""
+    return TerrainEntityCfg(
+        terrain_type="plane",
+        geoms=(
+            GeomCfg(
+                geom_names_expr=(r".*",),
+                contype=1,
+                conaffinity=1,
+                condim=3,
+                priority=1,
+                friction=(GROUND_FRICTION, 0.005, 0.0001),
+            ),
+        ),
+    )
 
 
 # ==========================================================
@@ -210,14 +224,13 @@ def get_scene_cfg(
     num_envs=1,
     env_spacing=ENV_SPACING,
     enable_contact=True,
-    terrain_mode="flat",
 ):
 
     return SceneCfg(
         num_envs=num_envs,
         env_spacing=env_spacing,
 
-        terrain=get_terrain_cfg(terrain_mode),
+        terrain=get_terrain_cfg(),
 
         entities={
             ROBOT_NAME: get_robot_cfg(),
@@ -235,7 +248,7 @@ def get_scene_cfg(
 # 9. EVENT CONFIGURATION
 # ==========================================================
 
-def get_event_cfg(terrain_mode="flat", terrain_curriculum=False):
+def get_event_cfg():
 
     return {
         "bam_init": EventTermCfg(
@@ -244,12 +257,8 @@ def get_event_cfg(terrain_mode="flat", terrain_curriculum=False):
         ),
 
         "reset_scene_to_default": EventTermCfg(
-            func=reset_robot_on_terrain,
+            func=reset_robot_to_home,
             mode="reset",
-            params={
-                "terrain_mode": terrain_mode,
-                "terrain_curriculum": terrain_curriculum,
-            },
         ),
     }
 
@@ -356,6 +365,11 @@ def get_observation_terms():
         "com_lin_vel_xy": ObservationTermCfg(
             func=com_lin_vel_xy,
         ),
+
+        # 10. Actual CoM position XY relative to planned support: 2D.
+        "com_support_pos_xy": ObservationTermCfg(
+            func=com_support_pos_xy,
+        ),
     }
 
 
@@ -382,14 +396,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 24D.
+        # Actor: 26D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 28D.
+        # Critic: 30D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
@@ -424,7 +438,7 @@ def get_reward_cfg():
 # 14. TERMINATION CONFIGURATION
 # ==========================================================
 
-def get_termination_cfg(terrain_mode="flat"):
+def get_termination_cfg():
 
     terms = {
 
@@ -456,13 +470,6 @@ def get_termination_cfg(terrain_mode="flat"):
         ),
     }
 
-    if terrain_mode != "flat":
-        # A finite map boundary is a truncation, not a physical fall.
-        terms["out_of_terrain_patch"] = TerminationTermCfg(
-            func=out_of_terrain_patch,
-            time_out=True,
-        )
-
     return terms
 
 
@@ -474,12 +481,7 @@ def get_env_cfg(
     num_envs=1,
     env_spacing=ENV_SPACING,
     manual_commands=False,
-    terrain_mode="flat",
-    terrain_curriculum=False,
 ):
-
-    if terrain_curriculum and (terrain_mode != "mixed" or manual_commands):
-        raise ValueError("Terrain curriculum requires mixed automatic mode")
 
     return ManagerBasedRlEnvCfg(
 
@@ -487,7 +489,6 @@ def get_env_cfg(
             num_envs=num_envs,
             env_spacing=env_spacing,
             enable_contact=not manual_commands,
-            terrain_mode=terrain_mode,
         ),
 
         sim=get_sim_cfg(),
@@ -498,7 +499,7 @@ def get_env_cfg(
         is_finite_horizon=False,
         scale_rewards_by_dt=True,
 
-        events=get_event_cfg(terrain_mode, terrain_curriculum),
+        events=get_event_cfg(),
 
         observations=get_observation_cfg(
             manual_commands=manual_commands,
@@ -523,7 +524,7 @@ def get_env_cfg(
         terminations=(
             {}
             if manual_commands
-            else get_termination_cfg(terrain_mode)
+            else get_termination_cfg()
         ),
 
         curriculum={},

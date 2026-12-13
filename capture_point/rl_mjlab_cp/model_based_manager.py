@@ -9,6 +9,7 @@ import torch
 from ..model_based.walk_controller import WalkConfig, WalkController, WalkOutput
 from .robot_cfg import ROBOT_XML, JOINT_NAMES
 from .state_adapter import StateAdapter
+from ..cp_support_observation import support_relative_com_xy
 
 if TYPE_CHECKING:
     from mjlab.envs import ManagerBasedRlEnv
@@ -39,6 +40,7 @@ class ModelBasedManager:
         # Allocate before MJLab probes observation dimensions.
         self.dcm_error = self.q_mb.new_zeros((self.num_envs, 2))
         self.com_lin_vel_xy = self.q_mb.new_zeros((self.num_envs, 2))
+        self.com_support_pos_xy = self.q_mb.new_zeros((self.num_envs, 2))
         self.gait_phase = self.q_mb.new_zeros((self.num_envs, 2))
         self.gait_phase[:, 1] = 1.0
         self.actual_foot_positions_b = self.q_mb.new_zeros((self.num_envs, 6))
@@ -61,6 +63,9 @@ class ModelBasedManager:
             controller.com_position_error + controller.com_velocity_error / omega
         )
         self.com_lin_vel_xy.copy_(state.com_vel[:, :2])
+        self.com_support_pos_xy.copy_(support_relative_com_xy(
+            state.com_relative_to_feet, controller.contact,
+        ))
         # Scheduler phase at t_k, before policy inference.
         self.gait_phase.copy_(scheduler.gait_phase())
         base_pos_p, base_rot_p = self.adapter.read_base_pose()
@@ -83,6 +88,9 @@ class ModelBasedManager:
         feet_b = self.points_to_body(state.feet_pos[ids], state.base_pos[ids], state.base_rot[ids])
         self.dcm_error[ids] = 0.0
         self.com_lin_vel_xy[ids] = state.com_vel[ids, :2]
+        self.com_support_pos_xy[ids] = support_relative_com_xy(
+            state.com_relative_to_feet[ids], self.controller.contact[ids],
+        )
         self.gait_phase[ids] = 0.0
         self.gait_phase[ids, 1] = 1.0
         self.actual_foot_positions_b[ids] = feet_b.flatten(start_dim=1)

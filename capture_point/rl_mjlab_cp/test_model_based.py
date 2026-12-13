@@ -7,7 +7,6 @@ import time
 import torch
 
 from .env import ModelBasedEnv
-from .terrain_cfg import TERRAIN_MODES, out_of_terrain_patch
 from .env_cfg import get_contact_switch_cfg, MAX_BODY_TILT_DEG
 from .observations import FOOT_CONTACT_SENSOR_NAME
 from .robot_cfg import FOOT_GEOM_NAMES
@@ -72,9 +71,6 @@ def parse_args():
     )
 
     parser.add_argument(
-        "--terrain", choices=TERRAIN_MODES, default="flat",
-    )
-    parser.add_argument(
         "--swing-height-mm", type=float, default=10.0,
         help="Fixed model-based swing amplitude in mm (5 to 20).",
     )
@@ -117,7 +113,6 @@ def run(args):
     env_cfg = get_env_cfg(
         num_envs=args.num_envs,
         manual_commands=True,
-        terrain_mode=args.terrain,
     )
 
     if args.contact_metrics:
@@ -191,7 +186,7 @@ def run(args):
             global_joint_ids
         ]
 
-        # All generated terrain geoms belong to the static terrain body.
+        # The flat plane belongs to the static terrain body.
         terrain_body_id = model.body("terrain").id
         floor_ids = (model.geom_bodyid == terrain_body_id).nonzero()[0]
         if floor_ids.size == 0:
@@ -209,10 +204,8 @@ def run(args):
             :, 2
         ].clone()
 
-        left_patch = torch.zeros(args.num_envs, dtype=torch.bool, device=env.device)
-
-        failed = torch.zeros_like(left_patch)
-        active = torch.ones_like(left_patch)
+        failed = torch.zeros(args.num_envs, dtype=torch.bool, device=env.device)
+        active = torch.ones_like(failed)
         if args.contact_metrics:
             swing_samples = torch.zeros(args.num_envs, dtype=torch.long, device=env.device)
             unexpected_contact = torch.zeros_like(swing_samples)
@@ -312,7 +305,7 @@ def run(args):
 
         print("\n===== TERRAIN CONFIGURATION =====")
 
-        print("Terrain:", args.terrain)
+        print("Terrain: flat")
         print("Terrain geom count:", floor_ids.size)
         print("Configured friction:", GROUND_FRICTION)
         print("Compiled friction values:", sorted({tuple(x) for x in model.geom_friction[floor_ids]}))
@@ -363,8 +356,6 @@ def run(args):
             output = manager.output
 
             state = manager.adapter.read_robot_state()
-            if args.terrain != "flat":
-                left_patch |= out_of_terrain_patch(env)
 
             # ------------------------------------------------
             # State validity
@@ -394,7 +385,7 @@ def run(args):
             # The benchmark deliberately does not reset environments mid-rollout.
             failed |= (~output.valid | ~state.valid | ~torch.isfinite(tilt)
                        | (tilt > math.radians(MAX_BODY_TILT_DEG)))
-            active &= ~(failed | left_patch)
+            active &= ~failed
             if contact_sensor is not None:
                 found = contact_sensor.data.found
                 if found is None:
@@ -597,18 +588,14 @@ def run(args):
                 f"{torque.item():.6f}"
             )
 
-        print("Environments that reached patch boundary:", int(left_patch.sum().item()))
-        if bool(left_patch.any()):
-            print("WARNING: manual benchmark left its assigned patch; shorten duration or lower speed.")
-
         print("Environments exceeding tilt/validity criterion:", int(failed.sum().item()))
-        print("Environments completing inside patch without failure:", int(active.sum().item()), "/", args.num_envs)
+        print("Environments completing without failure:", int(active.sum().item()), "/", args.num_envs)
         if contact_sensor is not None:
             n_swing = int(swing_samples.sum().item())
             n_support = int(support_samples.sum().item())
             n_unexpected = int(unexpected_contact.sum().item())
             n_missing = int(missing_contact.sum().item())
-            print("\n===== SAMPLED CONTACT METRICS (BEFORE FIRST FAILURE/BOUNDARY) =====")
+            print("\n===== SAMPLED CONTACT METRICS (BEFORE FIRST FAILURE) =====")
             print("Swing foot-ticks:", n_swing)
             print("Unexpected swing contact foot-ticks:", n_unexpected)
             print("Unexpected swing contact ratio:", n_unexpected / n_swing if n_swing else float("nan"))

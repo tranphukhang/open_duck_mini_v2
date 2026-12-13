@@ -16,7 +16,6 @@ from .diagnostics import DiagnosticVecEnv
 from .adaptive_action import nominal_raw_action
 
 from .env import ModelBasedEnv, validate_policy_env
-from .terrain_cfg import TERRAIN_MODES
 
 from .env_cfg import (
     get_env_cfg,
@@ -147,12 +146,6 @@ def parse_args():
         action="store_true",
     )
 
-    parser.add_argument(
-        "--terrain",
-        choices=TERRAIN_MODES,
-        default="flat",
-    )
-
     args = parser.parse_args()
 
     if not VX_RANGE[0] <= args.vx <= VX_RANGE[1]:
@@ -247,12 +240,10 @@ def get_evaluation_cfg(
     vx,
     seed,
     enable_visualization,
-    terrain_mode="flat",
 ):
 
     cfg = get_env_cfg(
         num_envs=NUM_ENVS,
-        terrain_mode=terrain_mode,
     )
 
     cfg.seed = seed
@@ -584,12 +575,11 @@ def main():
         args.vx,
         args.seed,
         not args.headless,
-        terrain_mode=args.terrain,
     )
 
     print(
         f"Mode: {args.mode} | "
-        f"Terrain: {args.terrain} | "
+        "Terrain: flat | "
         f"vx: {args.vx} | "
         f"duration: {args.duration} | "
         f"seed: {args.seed}"

@@ -302,7 +302,7 @@ class AdaptiveController:
         try:
 
             # ----------------------------------------------
-            # 3. Build raw 24D Actor observation
+            # 3. Build raw 26D Actor observation
             # ----------------------------------------------
 
             obs = self.builder.build(

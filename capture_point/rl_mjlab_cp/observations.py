@@ -42,6 +42,11 @@ def com_lin_vel_xy(env: ModelBasedEnv) -> torch.Tensor:
     return env.model_based_manager.com_lin_vel_xy
 
 
+def com_support_pos_xy(env: ModelBasedEnv) -> torch.Tensor:
+    """Actual CoM XY relative to scheduled support at t_k, world-parallel."""
+    return env.model_based_manager.com_support_pos_xy
+
+
 def actual_foot_contacts(env: ModelBasedEnv) -> torch.Tensor:
     """Actual contacts in [left, right] order; critic only."""
     sensor = env.scene[FOOT_CONTACT_SENSOR_NAME]

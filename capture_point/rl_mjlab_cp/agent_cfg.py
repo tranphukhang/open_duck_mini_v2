@@ -30,7 +30,7 @@ NUM_STEPS_PER_ENV = 96
 MAX_ITERATIONS = 300
 SAVE_INTERVAL = 50
 EXPERIMENT_NAME = 'open_duck_mini_cp'
-RUN_NAME = 'adaptive_cp_v3'
+RUN_NAME = 'adaptive_cp_v4'
 
 
 def get_actor_cfg():
