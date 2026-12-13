@@ -13,8 +13,9 @@ from .contact_constraints import (contact_points_world,point_forces_to_wrench,
 
 @dataclass(frozen=True)
 class SRBDConfig:
-    q: tuple=(15.,15.,200.,5.,5.,2.,1.,1.,1.,.02,.02,.01,0.)
-    r_force: float=1e-4
+    # V7 bal05: shared SRBD defaults for standing and walking.
+    q: tuple=(500.,15.,350.,8.,5.,3.,4.,1.,2.,.012,.015,.015,0.)
+    r_force: float=1.5e-4
     mu: float=.6
     point_cap: float=15.
     foot_cap: float=30.

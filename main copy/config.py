@@ -17,8 +17,8 @@ class PlanningConfig:
     srbd_dt: float = .02
     srbd_steps: int = 10
     q_zmp: float = 1.
-    q_vel: float = 1e-3
-    r_jerk: float = 1e-6
+    q_vel: float = .08  # V7 bal05
+    r_jerk: float = 1.5e-7  # V7 bal05
     max_vx: float = .06
     ramp_duration: float = .8
 
