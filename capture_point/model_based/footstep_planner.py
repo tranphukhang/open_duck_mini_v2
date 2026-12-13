@@ -51,6 +51,10 @@ class FootstepPlanner:
             feet_pos[:, 1, 1:3]
             - feet_pos[:, 0, 1:3]
         )
+        # Fixed nominal lateral step width (120 mm), independent of home pose.
+        # Right-minus-left is negative in the planner's lateral convention.
+        # Preserve the measured initial vertical offset and actual foot poses.
+        self.feet_offset0[env_ids, 0] = -0.12
 
         self.feet_start[env_ids] = feet_pos
 
