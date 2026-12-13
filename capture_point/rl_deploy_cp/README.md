@@ -1,25 +1,26 @@
-# CP-only ONNX deployment (schema 4)
+# CP-only ONNX deployment (schema 5, adaptive_cp_v3)
 
-Actor input (1,22), output (1,2), float32. Normalization and tanh are inside
-ONNX. Only CP gains are adaptive. Height=10 mm, step=200 ms, DSP=40 ms,
-SSP=160 ms, minimum step width=100 mm. Do not use four-action checkpoints.
+Input (1,24), output (1,2), float32. Normalization and tanh are inside ONNX.
+Only CP gains are adaptive. Height=10 mm, step=200 ms, DSP=40 ms, SSP=160 ms,
+minimum step width=120 mm. Appended observation: measured world-XY CoM velocity.
+Old schema-4 policies are intentionally rejected; their files are not deleted.
 
-Export on Ubuntu in the MJLab environment, after training:
+Export on Ubuntu in the MJLab environment (use explicit new checkpoint):
 
-    python -m capture_point.rl_mjlab_cp.export_policy --checkpoint latest
+    python -m capture_point.rl_mjlab_cp.export_policy --checkpoint PATH_TO_NEW_CHECKPOINT
 
-CPU smoke checks on Windows (after transferring the exported policy files):
+Default policy folder: policies/adaptive_cp_v3. Override with --policy-dir.
+CPU smoke checks on Windows:
 
     python -m capture_point.rl_deploy_cp.policy
     python -m capture_point.rl_deploy_cp.adaptive_action
     python -m capture_point.rl_deploy_cp.observations
-    python -m capture_point.rl_deploy_cp.run --vx 0.1 --duration 5 --ramp-up 1 --ramp-down 1 --no-gui --no-plot
+    python -m capture_point.rl_deploy_cp.run --vx 0.1 --duration 5 --no-gui --no-plot
 
-Comparison with baseline (same ramps):
+Compare against the shared Model-based baseline (minimum width 120 mm):
 
-    python -m capture_point.rl_deploy_cp.run --vx 0.2 --duration 15 --ramp-up 1 --ramp-down 1
-    python -m capture_point.model_based.run --vx 0.2 --duration 15 --ramp-up 1 --ramp-down 1
+    python -m capture_point.model_based.run --vx 0.1 --duration 15
+    python -m capture_point.rl_deploy_cp.run --vx 0.1 --duration 15
 
-The generated folder contains no trained policy. Export creates actor.onnx and
-metadata.json. The observation smoke test is not cross-backend parity; ONNX
-export compares Torch and ORT outputs on real MJLab observations.
+ONNX export checks Torch/ORT parity on MJLab observations; the standalone
+observation smoke test is not a cross-backend rollout parity test.

@@ -156,7 +156,7 @@ class AdaptiveController:
         if (not math.isclose(self.config.swing_height, 0.010, abs_tol=1e-9, rel_tol=0)
                 or not math.isclose(self.config.period_phase, 0.4, abs_tol=1e-9, rel_tol=0)
                 or not math.isclose(self.config.dt, 0.02, abs_tol=1e-9, rel_tol=0)
-                or not math.isclose(self.config.min_step_width, 0.10, abs_tol=1e-9, rel_tol=0)
+                or not math.isclose(self.config.min_step_width, 0.12, abs_tol=1e-9, rel_tol=0)
                 or not math.isclose(self.config.double_support, 0.1, abs_tol=1e-9, rel_tol=0)):
             raise ValueError("Policy does not match the CP-only baseline")
         np.testing.assert_allclose(self.mapper.nominal, self.config.step_gain, atol=1e-7, rtol=0)
@@ -302,7 +302,7 @@ class AdaptiveController:
         try:
 
             # ----------------------------------------------
-            # 3. Build raw 22D Actor observation
+            # 3. Build raw 24D Actor observation
             # ----------------------------------------------
 
             obs = self.builder.build(

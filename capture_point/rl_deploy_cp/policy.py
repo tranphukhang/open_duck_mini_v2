@@ -1,7 +1,7 @@
 
 """Standalone CPU inference for the exported Open Duck Mini Actor.
 
-Input: raw observation (1, 22), float32.
+Input: raw observation (1, 24), float32.
 Output: requested action (1, 2), already tanh-bounded.
 No MJLab, RSL-RL, or PyTorch dependency.
 """
@@ -17,12 +17,12 @@ import onnxruntime as ort
 
 
 DEFAULT_POLICY_DIR = (
-    Path(__file__).resolve().parent / "policies"
+    Path(__file__).resolve().parent / "policies" / "adaptive_cp_v3"
 )
 
-OBS_DIM = 22
+OBS_DIM = 24
 ACTION_DIM = 2
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class OnnxPolicy:
@@ -173,8 +173,8 @@ class OnnxPolicy:
         """Run deterministic Actor inference.
 
         Input:
-            Raw float32 observation, shape (22,)
-            or (1, 22).
+            Raw float32 observation, shape (24,)
+            or (1, 24).
 
         Output:
             Tanh-bounded requested action,

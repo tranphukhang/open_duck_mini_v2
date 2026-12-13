@@ -1,4 +1,4 @@
-"""Schema-4 CP-only ONNX mapping. The network output is already tanh-bounded."""
+"""Schema-5 CP-only ONNX mapping. The network output is already tanh-bounded."""
 from __future__ import annotations
 import argparse
 import numpy as np
@@ -6,8 +6,8 @@ import numpy as np
 
 class AdaptiveActionMapper:
     def __init__(self, metadata):
-        if metadata["schema_version"] != 4:
-            raise ValueError("Expected schema 4 (22D observation, 2D action)")
+        if metadata["schema_version"] != 5:
+            raise ValueError("Expected schema 5 (24D observation, 2D action)")
         cfg = metadata["action_mapping"]
         if cfg["order"] != ["cp_gain_x", "cp_gain_y"]:
             raise ValueError("Unexpected CP gain action order")

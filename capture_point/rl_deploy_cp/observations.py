@@ -25,9 +25,10 @@ OBS_LAYOUT = (
     ("actual_foot_positions", 6),
     ("gait_phase", 2),
     ("previous_requested_action", 2),
+    ("com_lin_vel_xy", 2),
 )
 
-OBS_DIM = 22
+OBS_DIM = 24
 
 
 def _array(value):
@@ -211,7 +212,7 @@ class ObservationBuilder:
         vx,
         previous_action,
     ):
-        """Return contiguous raw float32 observation (1,22),
+        """Return contiguous raw float32 observation (1,24),
         before normalization.
         """
 
@@ -298,7 +299,7 @@ class ObservationBuilder:
             state,
         )
 
-        # Actor observation: 22D.
+        # Actor observation: 24D.
         #
         # The order must match training and
         # exported ONNX metadata exactly.
@@ -331,6 +332,9 @@ class ObservationBuilder:
 
             # 8. Previous requested action: 2D.
             previous,
+
+            # 9. Measured CoM velocity XY (world-aligned): 2D.
+            _array(state.com_vel[0, :2]).reshape(2),
 
         )).reshape(1, OBS_DIM)
 
@@ -508,6 +512,10 @@ def main():
         rtol=0,
     )
 
+    np.testing.assert_allclose(
+        obs[0, 22:24], _array(state.com_vel[0, :2]), atol=1e-7, rtol=0,
+    )
+
     # Projected gravity must be a unit vector.
 
     np.testing.assert_allclose(
@@ -558,7 +566,7 @@ def main():
     controller.step_prepared()
 
     print(
-        "PASS: 22D MuJoCo observation "
+        "PASS: 24D MuJoCo observation "
         "+ standalone ONNX inference."
     )
 

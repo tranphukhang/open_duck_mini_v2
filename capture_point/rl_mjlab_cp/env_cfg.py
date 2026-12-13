@@ -53,22 +53,18 @@ from .observations import (
     actual_foot_positions,
     gait_phase,
     previous_requested_action,
+    com_lin_vel_xy,
     actual_foot_contacts,
     reference_foot_contacts,
 )
 
 from .rewards import (
-    tracking_lin_vel_x,
-    tracking_lin_vel_y,
-    base_ang_vel_l2,
-    step_width_violation_l2,
-    cp_step_limit_violation_l2,
-    action_rate_l2,
+    tracking_lin_vel,
+    gait_contact_matching,
     termination_penalty,
 )
 
 from .terminations import invalid_model_based
-from .reward_curriculum import reward_weights
 from .push_disturbance import RandomPushCfg
 
 
@@ -126,6 +122,7 @@ OBS_DIM = (
     + 6               # Actual foot positions
     + 2               # Gait phase
     + ACTION_DIM      # Previous requested action (2)
+    + 2               # Actual CoM velocity XY (world)
 )
 
 CRITIC_OBS_DIM = (
@@ -139,30 +136,15 @@ CRITIC_OBS_DIM = (
 # 4. REWARD AND TERMINATION PARAMETERS
 # ==========================================================
 
-# Linear velocity tracking.
-TRACKING_VEL_STD_X = 0.05
-TRACKING_VEL_STD_Y = 0.10
+# Linear velocity tracking (joint XY exponential kernel).
+TRACKING_VEL_STD = 0.1
 
-# Normalize CP constraint violations in metres.
-CP_VIOLATION_SCALE = 0.01
-
-# Termination.
 MAX_BODY_TILT_DEG = 60.0
 
-
-# Initial reward weights; training updates the two regularizers per PPO rollout.
+# Fixed rewards; no reward curriculum.
 REWARD_WEIGHTS = {
-
-    # Positive rewards.
-    "tracking_lin_vel_x": 0.3,
-    "tracking_lin_vel_y": 0.1,
-
-    # Penalties.
-    "flat_orientation_l2": -0.5,
-    "base_ang_vel_l2": -0.01,
-    "step_width_violation_l2": -0.03,
-    "cp_step_limit_violation_l2": -0.01,
-    **reward_weights(0),
+    "tracking_lin_vel": 1.0,
+    "gait_contact_matching": 0.5,
     "termination_penalty": -100.0,
 }
 
@@ -369,6 +351,11 @@ def get_observation_terms():
         "previous_requested_action": ObservationTermCfg(
             func=previous_requested_action,
         ),
+
+        # 9. Measured world-frame CoM velocity XY: 2D.
+        "com_lin_vel_xy": ObservationTermCfg(
+            func=com_lin_vel_xy,
+        ),
     }
 
 
@@ -395,14 +382,14 @@ def get_observation_cfg(manual_commands=False):
 
     return {
 
-        # Actor: 22D.
+        # Actor: 24D.
         "policy": ObservationGroupCfg(
             terms=get_observation_terms(),
             concatenate_terms=True,
             enable_corruption=False,
         ),
 
-        # Critic: 26D.
+        # Critic: 28D.
         "critic": ObservationGroupCfg(
             terms=critic_terms,
             concatenate_terms=True,
@@ -416,72 +403,16 @@ def get_observation_cfg(manual_commands=False):
 # ==========================================================
 
 def get_reward_cfg():
-
     return {
-
-        # --------------------------------------------------
-        # POSITIVE REWARDS
-        # --------------------------------------------------
-
-        # 1. Longitudinal CoM velocity tracking.
-        "tracking_lin_vel_x": RewardTermCfg(
-            func=tracking_lin_vel_x,
-            weight=REWARD_WEIGHTS["tracking_lin_vel_x"],
-            params={"std": TRACKING_VEL_STD_X},
+        "tracking_lin_vel": RewardTermCfg(
+            func=tracking_lin_vel,
+            weight=REWARD_WEIGHTS["tracking_lin_vel"],
+            params={"std": TRACKING_VEL_STD},
         ),
-
-        # 2. Lateral CoM velocity tracking.
-        "tracking_lin_vel_y": RewardTermCfg(
-            func=tracking_lin_vel_y,
-            weight=REWARD_WEIGHTS["tracking_lin_vel_y"],
-            params={"std": TRACKING_VEL_STD_Y},
+        "gait_contact_matching": RewardTermCfg(
+            func=gait_contact_matching,
+            weight=REWARD_WEIGHTS["gait_contact_matching"],
         ),
-
-        # --------------------------------------------------
-        # PENALTIES
-        # --------------------------------------------------
-
-        # 4. Roll/pitch stability; independent of yaw.
-        "flat_orientation_l2": RewardTermCfg(
-            func=mdp.flat_orientation_l2,
-            weight=REWARD_WEIGHTS["flat_orientation_l2"],
-            params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
-        ),
-
-        # 5. Body-frame angular rates about roll/pitch/yaw axes.
-        "base_ang_vel_l2": RewardTermCfg(
-            func=base_ang_vel_l2,
-            weight=REWARD_WEIGHTS["base_ang_vel_l2"],
-        ),
-
-        # 6. Minimum step width constraint violation (before hard clamp).
-        "step_width_violation_l2": RewardTermCfg(
-            func=step_width_violation_l2,
-            weight=REWARD_WEIGHTS["step_width_violation_l2"],
-            params={"scale": CP_VIOLATION_SCALE},
-        ),
-
-        # 7. CP step limit violation (before saturation).
-        "cp_step_limit_violation_l2": RewardTermCfg(
-            func=cp_step_limit_violation_l2,
-            weight=REWARD_WEIGHTS["cp_step_limit_violation_l2"],
-            params={"scale": CP_VIOLATION_SCALE},
-        ),
-
-        # 8. Action smoothness.
-        "action_rate_l2": RewardTermCfg(
-            func=action_rate_l2,
-            weight=REWARD_WEIGHTS["action_rate_l2"],
-        ),
-
-        # 9. Actual motor torque effort (sum of squared actuator forces).
-        "joint_torques_l2": RewardTermCfg(
-            func=mdp.joint_torques_l2,
-            weight=REWARD_WEIGHTS["joint_torques_l2"],
-            params={"asset_cfg": SceneEntityCfg(ROBOT_NAME)},
-        ),
-
-        # 10. Failure termination.
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,
             weight=REWARD_WEIGHTS["termination_penalty"],

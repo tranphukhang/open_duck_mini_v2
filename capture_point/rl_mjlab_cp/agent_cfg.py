@@ -3,8 +3,8 @@ from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg, RslRlPpoAlgorithmCfg
 
 
 # 1. Networks.
-ACTOR_HIDDEN_DIMS = (64, 64, 32)
-CRITIC_HIDDEN_DIMS = (128, 128, 64)
+ACTOR_HIDDEN_DIMS = (64, 32)
+CRITIC_HIDDEN_DIMS = (128, 64)
 ACTIVATION = "elu"
 OBS_NORMALIZATION = True
 INITIAL_NOISE_STD = 0.3
@@ -12,11 +12,11 @@ STD_RANGE = (0.05, 0.5)
 
 # 2. PPO hyperparameters.
 LEARNING_RATE = 3.0e-4
-LEARNING_RATE_SCHEDULE = "fixed"
+LEARNING_RATE_SCHEDULE = "adaptive"
 GAMMA = 0.99
 GAE_LAMBDA = 0.95
 CLIP_PARAM = 0.2
-ENTROPY_COEF = 0.0001
+ENTROPY_COEF = 0.01
 VALUE_LOSS_COEF = 1.0
 USE_CLIPPED_VALUE_LOSS = True
 NUM_LEARNING_EPOCHS = 5
@@ -30,7 +30,7 @@ NUM_STEPS_PER_ENV = 96
 MAX_ITERATIONS = 300
 SAVE_INTERVAL = 50
 EXPERIMENT_NAME = 'open_duck_mini_cp'
-RUN_NAME = 'adaptive_cp_v2'
+RUN_NAME = 'adaptive_cp_v3'
 
 
 def get_actor_cfg():

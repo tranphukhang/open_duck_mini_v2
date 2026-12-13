@@ -47,7 +47,7 @@ class WalkConfig:
     step_gain: tuple[float, float] = (0.3, 0.3)
     dcm_deadzone: tuple[float, float] = (0.003, 0.003)  # m, before CP gain
     step_limit: tuple[float, float] = (0.03, 0.03)
-    min_step_width: float = 0.1
+    min_step_width: float = 0.12
     q_zmp: float = 1.0
     q_vel: float = 1e-3
     r_jerk: float = 1e-6

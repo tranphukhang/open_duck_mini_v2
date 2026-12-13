@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from .robot_cfg import ROBOT_NAME, COM_VEL_SENSOR_NAME
+from .observations import actual_foot_contacts
 
 if TYPE_CHECKING:
     from .env import ModelBasedEnv
@@ -14,24 +15,50 @@ if TYPE_CHECKING:
 # 1. SEPARATE VELOCITY TRACKING X / Y
 # ==========================================================
 
-def tracking_lin_vel_x(
-    env: ModelBasedEnv,
-    std: float = 0.05,
-) -> torch.Tensor:
-    """Track world-X CoM velocity at the end of the executed transition."""
-    actual = env.scene[f"{ROBOT_NAME}/{COM_VEL_SENSOR_NAME}"].data[:, 0]
-    error = env.velocity_ref_next[:, 0] - actual
-    return torch.exp(-error.square() / std**2)
+def tracking_lin_vel(env: ModelBasedEnv, std: float = 0.1) -> torch.Tensor:
+    """World-XY CoM velocity tracking, with the executed transition's reference."""
+    actual = env.scene[f"{ROBOT_NAME}/{COM_VEL_SENSOR_NAME}"].data[:, :2]
+    error = (env.velocity_ref_next - actual).square().sum(dim=-1)
+    return torch.exp(-error / std**2)
 
 
-def tracking_lin_vel_y(
-    env: ModelBasedEnv,
-    std: float = 0.1,
-) -> torch.Tensor:
-    """Track world-Y CoM velocity, allowing natural lateral weight transfer."""
-    actual = env.scene[f"{ROBOT_NAME}/{COM_VEL_SENSOR_NAME}"].data[:, 1]
-    error = env.velocity_ref_next[:, 1] - actual
-    return torch.exp(-error.square() / std**2)
+def gait_contact_score(contact_actual: torch.Tensor, contact_ref: torch.Tensor) -> torch.Tensor:
+    """Both correct: +1; one wrong: -0.5; both wrong: -1 (old CP reward)."""
+    if (contact_actual.shape != contact_ref.shape
+            or contact_ref.ndim != 2 or contact_ref.shape[1] != 2):
+        raise ValueError("Contact tensors must have shape (num_envs, 2).")
+    mismatch = ((contact_actual > 0.5) != (contact_ref > 0.5)).sum(dim=1)
+    return (1.0 - 1.5 * mismatch.float()).clamp_min(-1.0)
+
+
+def gait_contact_matching(env: ModelBasedEnv) -> torch.Tensor:
+    """Use executed planned contact and sensed contact before auto-reset."""
+    output = env.model_based_manager.output
+    if output is None:
+        raise RuntimeError("Gait reward requires executed Model-Based output")
+    actual = actual_foot_contacts(env)
+    reference = output.contact
+    score = gait_contact_score(actual, reference)
+    if getattr(env, "_cp_collect_diagnostics", False):
+        # Snapshot diagnostics before MJLab's partial auto-reset. These values
+        # are NOT terms in the reward and do not modify the returned score.
+        with torch.no_grad():
+            actual_b, ref_b = actual.bool(), reference.bool()
+            exact = (actual_b == ref_b).all(dim=1)
+            ss = ref_b.sum(dim=1) == 1
+            ds = ref_b.sum(dim=1) == 2
+            forces = env.scene[ROBOT_NAME].data.actuator_force
+            env._cp_tick_diagnostics = torch.stack((
+                action_rate_l2(env).sum(),
+                forces.square().sum(),
+                base_ang_vel_l2(env).sum(),
+                exact.float().sum(),
+                (ss & exact).float().sum(), ss.float().sum(),
+                (ds & exact).float().sum(), ds.float().sum(),
+                (ss & actual_b.all(dim=1)).float().sum(),
+            ))
+    return score
+
 
 # ==========================================================
 # 2. CAPTURE POINT CONSTRAINT VIOLATIONS
@@ -104,7 +131,7 @@ def action_rate_l2(
 ) -> torch.Tensor:
 
     """
-    Penalize changes of all four requested actions
+    Diagnostic squared changes of both requested actions
     after tanh and before physical parameter mapping.
     """
 

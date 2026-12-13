@@ -18,7 +18,6 @@ from .terrain_curriculum import (
     MIXED_FULL_ITERATION, MAX_ROUGH_PROBABILITY,
 )
 
-from .reward_curriculum import apply_reward_weights
 from .rewards import cp_constraint_violations
 from .adaptive_action import (
     STEP_TICKS_NOMINAL, STEP_CONTROL_DT, bound_action, map_parameters,
@@ -30,9 +29,7 @@ from .env_cfg import (
     CONTROL_DT,
     ENABLE_RANDOM_PUSH,
     RANDOM_PUSH_CFG,
-    TRACKING_VEL_STD_X,
-    TRACKING_VEL_STD_Y,
-    CP_VIOLATION_SCALE,
+    TRACKING_VEL_STD,
     REWARD_WEIGHTS,
     VX_RANGE,
     OBS_DIM,
@@ -145,25 +142,21 @@ class GainRolloutStats:
 
 
 class TrainingVecEnv(RslRlVecEnvWrapper):
-    """One clock for all curricula; compact rollout-level training metrics.
+    """Fixed rewards; compact diagnostics and optional terrain clock.
 
-    RewardManager's MJLab 1.6.1 _step_reward retains the executed, weighted
-    reward rates even after partial auto-reset. Read those rates to recover
-    the original penalties without evaluating physics or the Actor again.
+    Gait reward snapshots diagnostics before reset without changing its score.
+    Gain statistics still use the executed Model-Based output.
     """
 
     def __init__(self, env, clip_actions=None):
         self.clock = None
         self.writer = None
-        self.weights = None
         self.sums = None
         self.gain_stats = None
         self.diagnostic_actor = None
         super().__init__(env, clip_actions=clip_actions)
 
     def _apply_schedule(self):
-        self.weights = apply_reward_weights(
-            self.unwrapped.reward_manager, self.clock.iteration)
         if TRAIN_TERRAIN_CURRICULUM:
             self.unwrapped.terrain_rough_probability = self.clock.probability
 
@@ -178,21 +171,17 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             raise ValueError("Gain diagnostics require the PPO actor")
         self.diagnostic_actor = actor
         self.gain_stats = GainRolloutStats(self.device)
-        manager = self.unwrapped.reward_manager
-        self.action_idx = manager.active_terms.index("action_rate_l2")
-        self.torque_idx = manager.active_terms.index("joint_torques_l2")
-        self.ang_vel_idx = manager.active_terms.index("base_ang_vel_l2")
-        if not hasattr(manager, "_step_reward"):
-            raise RuntimeError("Expected MJLab 1.6.1 RewardManager._step_reward")
+        self.unwrapped._cp_collect_diagnostics = True
+        self.unwrapped._cp_tick_diagnostics = None
         self.step_limit = torch.as_tensor(
             self.unwrapped.model_based_manager.config.step_limit,
             device=self.device, dtype=torch.float32)
-        self.sums = torch.zeros(13, device=self.device, dtype=torch.float32)
+        self.sums = torch.zeros(19, device=self.device, dtype=torch.float32)
         self._apply_schedule()
-        # Restore schedule before initial resumed episodes and observations.
+        # Restore terrain clock before initial resumed episodes and observations.
         if resume:
             self.reset()
-        print(f"Curricula: iteration {self.clock.iteration}, weights={self.weights}")
+        print(f"Diagnostics: iteration {self.clock.iteration}, fixed rewards={REWARD_WEIGHTS}")
 
     @torch.no_grad()
     def step(self, actions):
@@ -205,14 +194,14 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         if mean.shape != actions.shape:
             raise RuntimeError("Actor mean/action shape mismatch")
         deterministic_gain = map_parameters(bound_action(mean)).to(self.device)
+        env._cp_tick_diagnostics = None
         result = super().step(actions)
         output = env.model_based_manager.output
         if output is None:
             raise RuntimeError("Missing executed Model-Based output")
-        rates = env.reward_manager._step_reward
-        action_l2 = rates[:, self.action_idx] / self.weights["action_rate_l2"]
-        torque_l2 = rates[:, self.torque_idx] / self.weights["joint_torques_l2"]
-        ang_vel_l2 = rates[:, self.ang_vel_idx] / REWARD_WEIGHTS["base_ang_vel_l2"]
+        diag = env._cp_tick_diagnostics
+        if diag is None or diag.shape != (9,):
+            raise RuntimeError("Missing pre-reset CP diagnostics from gait reward")
         cp, width_violation, cp_excess = cp_constraint_violations(output)
         # Both means include zero-violation eligible ticks. CP magnitude is
         # the Euclidean norm of excess correction (not RMS over axes).
@@ -227,11 +216,12 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
         self.sums += torch.stack((
             output.cp_gain[:, 0].sum(), output.cp_gain[:, 1].sum(),
             (cp & saturated).float().sum(), cp.float().sum(),
-            action_l2.sum(), torque_l2.sum(), ang_vel_l2.sum(),
+            diag[0], diag[1], diag[2],
             width_mm.sum(), width_violated.float().sum(),
             cp_excess_mm.sum(), cp_violated.float().sum(),
             (valid & ((output.swing_height - SWING_HEIGHT_NOMINAL).abs() > 1e-6)).float().sum(),
             (valid & (output.step_ticks != STEP_TICKS_NOMINAL)).float().sum(),
+            *diag[3:].unbind(),
         ))
         completed = self.clock.advance()
         if completed is not None:
@@ -251,8 +241,10 @@ class TrainingVecEnv(RslRlVecEnvWrapper):
             "Action/rate_l2": a[4] / n,
             "Adaptive/base_ang_vel_rms_rad_s": max(0.0, a[6] / (3 * n)) ** 0.5,
             "Actuator/torque_rms_nm": max(0.0, a[5] / (n * len(JOINT_NAMES))) ** 0.5,
-            "Curriculum/action_rate_weight": self.weights["action_rate_l2"],
-            "Curriculum/joint_torque_weight": self.weights["joint_torques_l2"],
+            "Gait/exact_match_rate": a[13] / n,
+            "Gait/ss_match_rate": a[14] / max(1.0, a[15]),
+            "Gait/ds_match_rate": a[16] / max(1.0, a[17]),
+            "Gait/ss_double_contact_rate": a[18] / max(1.0, a[15]),
             "Fixed/swing_height_mismatch_ratio": a[11] / n,
             "Fixed/step_ticks_mismatch_ratio": a[12] / n,
         }
@@ -423,11 +415,8 @@ def main():
     print(f"Critic observations: {CRITIC_OBS_DIM}")
 
     print("Observation mode: Asymmetric Actor-Critic")
-    print(f"Velocity tracking sigma (m/s): X={TRACKING_VEL_STD_X}, Y={TRACKING_VEL_STD_Y}")
-    print(f"Body angular velocity XYZ L2 weight={REWARD_WEIGHTS['base_ang_vel_l2']}")
-    print(f"CP constraint violation scale (m): {CP_VIOLATION_SCALE}; "
-          f"width weight={REWARD_WEIGHTS['step_width_violation_l2']}, "
-          f"step limit weight={REWARD_WEIGHTS['cp_step_limit_violation_l2']}")
+    print(f"Velocity tracking sigma XY (m/s): {TRACKING_VEL_STD}")
+    print(f"Fixed rewards: {REWARD_WEIGHTS}")
 
     print(
         f"Actor hidden layers: "
