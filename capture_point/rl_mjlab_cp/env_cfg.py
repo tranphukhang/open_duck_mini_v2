@@ -57,6 +57,7 @@ from .observations import (
 from .rewards import (
     tracking_lin_vel,
     gait_contact_matching,
+    action_rate_l2,
     termination_penalty,
 )
 
@@ -137,6 +138,7 @@ MAX_BODY_TILT_DEG = 60.0
 REWARD_WEIGHTS = {
     "tracking_lin_vel": 1.0,
     "gait_contact_matching": 0.5,
+    "action_rate_l2": -0.005,
     "termination_penalty": -100.0,
 }
 
@@ -408,6 +410,10 @@ def get_reward_cfg():
         "gait_contact_matching": RewardTermCfg(
             func=gait_contact_matching,
             weight=REWARD_WEIGHTS["gait_contact_matching"],
+        ),
+        "action_rate_l2": RewardTermCfg(
+            func=action_rate_l2,
+            weight=REWARD_WEIGHTS["action_rate_l2"],
         ),
         "termination_penalty": RewardTermCfg(
             func=termination_penalty,

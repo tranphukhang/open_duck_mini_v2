@@ -46,7 +46,9 @@ class WalkConfig:
     # CP landing correction and ZMP/LIPM-MPC; no direct MPC state feedback.
     step_gain: tuple[float, float] = (0.3, 0.3)
     dcm_deadzone: tuple[float, float] = (0.003, 0.003)  # m, before CP gain
-    step_limit: tuple[float, float] = (0.03, 0.03)
+    # 50% of the maximum nominal sagittal step: 0.5 * 0.2 m/s * 0.2 s.
+    # Apply the same fixed correction cap in X and Y.
+    step_limit: tuple[float, float] = (0.02, 0.02)
     min_step_width: float = 0.12
     q_zmp: float = 1.0
     q_vel: float = 1e-3

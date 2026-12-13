@@ -46,7 +46,7 @@ from .play import (
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v5"
+OUTPUT_DIR = REPO_ROOT / "capture_point" / "rl_deploy_cp" / "policies" / "adaptive_cp_v6"
 
 OPSET = 13
 MAX_IR_VERSION = 7
@@ -741,6 +741,11 @@ def main():
                            "double_support": 0.1}.items():
         if not math.isclose(walk_cfg[name], expected, abs_tol=1e-9, rel_tol=0):
             raise ValueError(f"Unexpected CP-only baseline {name}: {walk_cfg[name]}")
+    limits = tuple(walk_cfg["step_limit"])
+    if len(limits) != 2 or any(
+        not math.isclose(v, 0.02, abs_tol=1e-9, rel_tol=0) for v in limits
+    ):
+        raise ValueError(f"Expected CP correction limits (0.02, 0.02), got {limits}")
 
     out.mkdir(
         parents=True,

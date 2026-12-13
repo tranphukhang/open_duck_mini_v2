@@ -131,8 +131,9 @@ def action_rate_l2(
 ) -> torch.Tensor:
 
     """
-    Diagnostic squared changes of both requested actions
-    after tanh and before physical parameter mapping.
+    Squared changes of both requested actions after tanh and before
+    physical parameter mapping; also used for rollout diagnostics.
+    AdaptiveAction makes the first tick after reset contribute zero.
     """
 
     term = env.action_manager.get_term(
