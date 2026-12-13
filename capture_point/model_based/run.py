@@ -691,7 +691,10 @@ def run(
 
     args = parse_args(argv)
 
-    config = WalkConfig(swing_height=args.swing_height_mm / 1000.0)
+    config = WalkConfig(
+        swing_height=args.swing_height_mm / 1000.0,
+        step_gain=(1.0, 1.0),
+    )
 
     try:
 
