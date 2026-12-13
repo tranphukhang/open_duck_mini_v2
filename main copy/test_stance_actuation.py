@@ -72,7 +72,17 @@ def v7_tests():
     x=map_contact_wrenches(s,w,[True,True]); T=k.velocity_map(s.base_rot)
     err('point forces vs wrench mapping (all rows)',x.generalized_contact,T.T@direct,1e-10)
     c=StanceTorqueController(m,k,b_e=b_e); out=c.compute(d,s,w,[True,True],vx_ref=.02)
-    err('baseline h-J^Tw+tau_v',out.tau_des,d.qfrc_bias[k.dof_ids]-direct[k.dof_ids]+velocity_compensation(.02,b_e),1e-10)
+    # TH3 gravity-only baseline. Independent gravity via CoM Jacobians.
+    def gravity_from_com_jacobians():
+        gravity=np.zeros(m.nv)
+        for body in range(1,m.nbody):
+            jac=np.zeros((3,m.nv))
+            mj.mj_jacBodyCom(m,d,jac,None,body)
+            gravity-=m.body_mass[body]*(jac.T@m.opt.gravity)
+        return gravity
+    G=gravity_from_com_jacobians()
+    err('home gravity',out.bias,G[k.dof_ids],1e-10)
+    err('TH3 G-J^Tw+tau_v',out.tau_des,G[k.dof_ids]-direct[k.dof_ids]+velocity_compensation(.02,b_e),1e-10)
     print('  home prescribed Fz L/R [N]:',w[:,2]); print('  home stance torque [Nm]:',np.round(out.tau_des,6)); print('  base residual native [N,Nm]:',np.round(out.base_residual_mj,6))
     w1=w.copy(); w1[1]=0; out1=c.compute(d,s,w1,[True,False]); err('inactive joint torque',out1.tau_des[5:],np.zeros(5),1e-12)
     # Inverse dynamics at a raised configuration with no contacts or joint limits.
@@ -82,7 +92,29 @@ def v7_tests():
     s=est.update(d); acc=rng.uniform(-2,2,m.nv); T=k.velocity_map(s.base_rot)
     out=c.compute(d,s,np.zeros((2,6)),[True,True],acc_ref_world=acc,compensate_passive=True)
     scratch=mj.MjData(m); scratch.qpos[:]=d.qpos; scratch.qvel[:]=d.qvel; scratch.qacc[:]=T@acc; mj.mj_inverse(m,scratch)
-    err('M qdd+h-passive vs mj_inverse',np.r_[out.base_residual_mj,out.tau_des],scratch.qfrc_inverse,1e-8)
+    G=gravity_from_com_jacobians()
+    C=d.qfrc_bias-G
+    err('moving gravity only',out.bias,G[k.dof_ids],1e-10)
+    require(np.max(np.abs(C[k.dof_ids]))>1e-8,'Expected nonzero Coriolis in moving test')
+    # Full physical residual on the base; only joint C is omitted by TH3.
+    expected=scratch.qfrc_inverse.copy()
+    expected[k.dof_ids]-=C[k.dof_ids]
+    err('TH3 inverse dynamics without joint Coriolis',np.r_[out.base_residual_mj,out.tau_des],expected,1e-8)
+    # Default walking/standing path has no inertia or passive compensation.
+    plain=c.compute(d,s,np.zeros((2,6)),[True,True],vx_ref=.02)
+    err('moving TH3 baseline',plain.tau_des,G[k.dof_ids]+velocity_compensation(.02,b_e),1e-10)
+    err('baseline inertia disabled',plain.inertia,np.zeros(10),1e-12)
+    err('baseline passive disabled',plain.passive_comp,np.zeros(10),1e-12)
+    # Vary velocity at fixed q: G must not change; live q and dq must survive.
+    d.qvel[:]=rng.uniform(-.5,.5,m.nv); mj.mj_forward(m,d); s=est.update(d)
+    q_before=d.qpos.copy(); dq_before=d.qvel.copy(); h_before=d.qfrc_bias.copy()
+    w0=np.zeros((2,6)); masked=c.compute(d,s,w0,[False,True],vx_ref=.02)
+    err('gravity independent of velocity',masked.bias[5:],G[k.dof_ids][5:],1e-10)
+    err('swing gravity masked',masked.bias[:5],np.zeros(5),1e-12)
+    err('swing torque masked',masked.tau_des[:5],np.zeros(5),1e-12)
+    err('live qpos unchanged',d.qpos,q_before,0.)
+    err('live qvel unchanged',d.qvel,dq_before,0.)
+    err('live qfrc_bias unchanged',d.qfrc_bias,h_before,0.)
     print('[PASS] V7 virtual work/feedforward checks (no mj_step).')
 
 

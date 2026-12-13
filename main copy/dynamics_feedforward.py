@@ -1,5 +1,6 @@
-"""Stance joint torque: Work p.7 baseline + optional inertia/passive terms.
-MuJoCo qfrc_bias includes gravity and velocity effects; never add gravity twice.
+"""Stance joint torque: TH3 gravity-only baseline + optional inertia/passive terms.
+Joint bias is gravity only; Coriolis/centrifugal feedforward is disabled.
+The floating-base residual retains full physical bias for diagnostics.
 No measured acceleration is used as feedforward. No physics stepping here.
 """
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from .virtual_work import map_contact_wrenches
 @dataclass(frozen=True)
 class FeedforwardResult:
     tau_des: np.ndarray
-    bias: np.ndarray
+    bias: np.ndarray  # applied joint gravity only (legacy field name)
     inertia: np.ndarray
     passive_comp: np.ndarray
     contact_comp: np.ndarray
@@ -31,6 +32,23 @@ class StanceTorqueController:
         if kin.model is not model: raise ValueError('Model mismatch')
         self.model,self.kin=model,kin
         self.b_e=float(b_e); self.velocity_gain=float(velocity_gain); self.velocity_length=float(velocity_length)
+        # Reuse one scratch data object; never alter the live robot state.
+        self.gravity_data=mj.MjData(model)
+
+    def gravity_bias(self,data):
+        """Generalized gravity G(q), including floating-base coordinates.
+
+        Same position and zero generalized velocity, as in TH3 ablation.
+        Neither the physical gravity nor the live data is modified.
+        """
+        scratch=self.gravity_data
+        scratch.qpos[:]=data.qpos
+        scratch.mocap_pos[:]=data.mocap_pos
+        scratch.mocap_quat[:]=data.mocap_quat
+        scratch.qvel[:]=0.
+        mj.mj_fwdPosition(self.model,scratch)
+        mj.mj_fwdVelocity(self.model,scratch)
+        return scratch.qfrc_bias.copy()
 
     def compute(self,data,state,wrench_F,active,*,vx_ref=0.,acc_ref_world=None,
                 compensate_passive=False,passive_extra_mj=None):
@@ -55,7 +73,10 @@ class StanceTorqueController:
             acc=np.asarray(acc_ref_world,dtype=float)
             if acc.shape!=(16,) or not np.isfinite(acc).all(): raise ValueError('Invalid acceleration reference')
             mj.mj_mulM(self.model,data,inert,T@acc)
-        bias=data.qfrc_bias.copy()
+        # TH3: only G(q) enters commanded joint torque.
+        # Full h(q,dq) is used solely for the physical base residual.
+        physical_bias=data.qfrc_bias.copy()
+        gravity=self.gravity_bias(data)
         passive=data.qfrc_passive.copy() if compensate_passive else np.zeros(self.model.nv)
         if passive_extra_mj is not None:
             extra=np.asarray(passive_extra_mj,dtype=float)
@@ -66,9 +87,9 @@ class StanceTorqueController:
         idx=k.dof_ids
         mask=np.repeat(active,5)
         v=velocity_compensation(vx_ref,self.b_e,gain=self.velocity_gain,length=self.velocity_length)
-        parts=[bias[idx],inert[idx],-passive[idx],-g_mj[idx],v]
+        parts=[gravity[idx],inert[idx],-passive[idx],-g_mj[idx],v]
         parts=[np.where(mask,x,0.) for x in parts]
         tau=sum(parts)
-        residual=(inert+bias-passive-g_mj)[:6]
+        residual=(inert+physical_bias-passive-g_mj)[:6]
         if not np.isfinite(np.r_[tau,residual]).all(): raise FloatingPointError('Nonfinite stance torque')
         return FeedforwardResult(tau,*parts,residual,mask)
