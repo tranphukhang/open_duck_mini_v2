@@ -1,0 +1,43 @@
+{
+  "case": "stand",
+  "side": "L",
+  "hz": 50,
+  "stop": "completed",
+  "time_s": 3.000000000000169,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "emf": 0.8,
+  "ik_base": "nominal",
+  "discretization": "euler",
+  "lift_ms": 160.0,
+  "height_mm": 8.0,
+  "control_samples": 150,
+  "physics_samples": 6000,
+  "final_y_mm": 0.06540099585749619,
+  "target_y_mm": 0.0,
+  "final_y_error_mm": 0.06540099585749619,
+  "last1s_mean_fz_N": [
+    7.335475625226303,
+    7.3795247289370325
+  ],
+  "last1s_mean_cmd_fz_N": [
+    7.466427799038869,
+    7.395232129315037
+  ],
+  "max_tilt_deg": 0.10806874494915909,
+  "force_rmse_N": 0.17083283303421715,
+  "stance_torque_rmse_Nm": 0.004143340510674425,
+  "contact_match": 0.9993333333333333,
+  "last1s_contact_match": 1.0,
+  "ssp_match": null,
+  "first_160ms_ssp_match": null,
+  "qp_p95_ms": 9.555174999331935,
+  "controller_p95_ms": 14.242459999786654,
+  "controller_overruns": 1,
+  "qp_max_violation": 0.0,
+  "pwm_cmd_saturated_fraction": 0.0,
+  "angle_clip_fraction": 0.0,
+  "torque_infeasible_fraction": 0.0,
+  "swing_final_z_mm": -0.34372042479183934,
+  "diagnostic_pass": true
+}
