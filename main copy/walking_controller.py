@@ -64,5 +64,13 @@ class WalkingController(StandingController):
         if not np.array_equal(out.active,p.contact[0]): raise RuntimeError('Contact mask mismatch')
         if not np.isfinite(q).all() or np.any(q<self.kin.qmin-1e-8) or np.any(q>self.kin.qmax+1e-8):
             raise RuntimeError('Invalid walking joint command')
+        # Swing gravity compensation (A/B validated, gain = 1).
+        # Stance compute has already populated gravity_data at measured q, dq=0.
+        swing_mask=np.repeat(~out.active,5)
+        gravity=self.torque.gravity_data.qfrc_bias[self.kin.dof_ids].copy()
+        raw=q[swing_mask]+gravity[swing_mask]/self.inv.kp[swing_mask]
+        if not np.isfinite(raw).all():
+            raise FloatingPointError('Invalid swing gravity offset')
+        q[swing_mask]=np.clip(raw,self.kin.qmin[swing_mask],self.kin.qmax[swing_mask])
         cmd=StandingCommand(p.com_pos[self.lookahead].copy(),out.active.copy(),p.feet_pos[self.lookahead].copy())
         return WalkingOutput(q,p,ref,out,ff,inv,cmd,proj,D,self.lookahead)
