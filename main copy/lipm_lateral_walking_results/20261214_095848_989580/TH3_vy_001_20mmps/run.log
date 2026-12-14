@@ -1,0 +1,99 @@
+Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
+[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
+Stage 8 | free-base V7 BAM | 50 Hz | vx 0.02 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
+GUI: green=measured CoM; cyan=CoM reference; orange=desired Fz; blue=measured Fz.
+GUI: speed=0.5x (maximum); close window to stop and save partial results.
+
+Walk: dx 116.59/112.00 mm | dy -2.51 mm | max tilt 4.92 deg
+SSP match 96.53% | DSP match 3.25% | both loaded after 1s (up to 6s): 0/10000
+QP P95 4.93 ms | controller P95 10.26 ms | overruns 2/300
+completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
+{
+  "stop": "completed",
+  "time_s": 5.999999999999394,
+  "hz": 50,
+  "vx_mps": 0.02,
+  "dsp_ms": 40.0,
+  "ssp_ms": 160.0,
+  "height_mm": 8.0,
+  "emf": 0.8,
+  "velocity_gain": 2.0,
+  "qy": 15.0,
+  "qvy": 1.0,
+  "discretization": "euler",
+  "split": false,
+  "ik_base": "nominal",
+  "swing_lookahead": 1,
+  "gui": true,
+  "control_samples": 300,
+  "physics_samples": 12000,
+  "lipm_dt_s": 0.02,
+  "lipm_steps": 40,
+  "lipm_horizon_s": 0.8,
+  "srbd_dt_s": 0.02,
+  "srbd_steps": 10,
+  "srbd_horizon_s": 0.2,
+  "request_m": 0.1119999999999879,
+  "dx_m": 0.11658953301580663,
+  "dy_m": -0.002505693480158525,
+  "max_tilt_deg": 4.916455593094385,
+  "rmse_vx_mps": 0.02524089391722535,
+  "rmse_cycle_mean_vx_mps": 0.0045370529541982054,
+  "com_ref_rmse_m": [
+    0.002407375050211636,
+    0.007984335619297747,
+    0.0013292107493421276
+  ],
+  "rmse_fz_N": 5.1676926343723135,
+  "wrench_rmse_components": [
+    1.4268239913913117,
+    2.9711286053152643,
+    5.167692634372291,
+    0.01755476018562054,
+    0.23173228316543135,
+    0.07637507616553056
+  ],
+  "stance_torque_rmse_Nm": 0.24853283281737204,
+  "contact_match": 0.77875,
+  "dsp_match": 0.0325,
+  "ssp_match": 0.9653125,
+  "dsp_match_1to6s": 0.0,
+  "ssp_match_1to6s": 1.0,
+  "both_gt1N_1to6s": 0,
+  "neither_gt1N_1to6s": 0,
+  "physics_samples_1to6s": 10000,
+  "qp_max_violation": 6.761963357735782e-06,
+  "qp_p95_ms": 4.930540000805195,
+  "controller_median_ms": 8.695850000549399,
+  "controller_p95_ms": 10.258174998671167,
+  "controller_overruns": 2,
+  "max_q_jump_deg": 8.127960746640062,
+  "stance_pwm_cmd_saturated_fraction": 0.0,
+  "stance_angle_clip_fraction": 0.0,
+  "stance_infeasible_fraction": 0.0,
+  "walking_diagnostic_pass": true,
+  "mpc_weight_profile": "bal05",
+  "lipm_weights": {
+    "q_zmp": 1.0,
+    "q_vel": 0.08,
+    "r_jerk": 1.5e-07
+  },
+  "srbd_q": [
+    500.0,
+    15.0,
+    350.0,
+    8.0,
+    5.0,
+    3.0,
+    4.0,
+    1.0,
+    2.0,
+    0.012,
+    0.015,
+    0.015,
+    0.0
+  ],
+  "srbd_r_force": 0.00015,
+  "srbd_formulation": "exact6_active"
+}
+Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\lipm_lateral_walking_results\20261214_095848_989580\TH3_vy_001_20mmps
