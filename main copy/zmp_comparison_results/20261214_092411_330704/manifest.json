@@ -1,0 +1,10 @@
+{
+  "source": "E:\\TPK\\conda_env\\open_duck_mini_v2\\main copy\\dsp_load_transfer_results\\20261214_091159_094010",
+  "eval_start_s": 1.0,
+  "cycle_start_s": 4.0,
+  "dt_s": 0.02,
+  "physics_dt_s": 0.0005,
+  "dsp_s": 0.04,
+  "ssp_s": 0.16,
+  "method": "Reference/LIPM linear interpolation for metrics; SRBD held per interval; measured native samples. Phase average 20 ms bins, complete cycles only."
+}
