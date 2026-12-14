@@ -1,13 +1,3 @@
-Control 20 ms | LIPM 20 ms x 40 = 0.8s | SRBD 20 ms x 10 = 0.2s
-[PASS] Stage 8 planning/command routing (21 ticks, 32 mock IK calls; no physics).
-Stage 8 | free-base V7 BAM | 50 Hz | vx 0.02 m/s | DSP/SSP 40/160 ms | euler split=False | swing sample +1 ticks
-GUI: green=measured CoM; cyan=CoM reference; orange=desired Fz; blue=measured Fz.
-GUI: speed=0.5x (maximum); close window to stop and save partial results.
-
-Walk: dx 116.49/112.00 mm | dy -1.79 mm | max tilt 4.82 deg
-SSP match 96.83% | DSP match 3.21% | both loaded after 1s (up to 6s): 0/10000
-QP P95 5.74 ms | controller P95 13.05 ms | overruns 2/300
-completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
 {
   "stop": "completed",
   "time_s": 5.999999999999394,
@@ -63,9 +53,9 @@ completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
   "neither_gt1N_1to6s": 0,
   "physics_samples_1to6s": 10000,
   "qp_max_violation": 1.0840185646461472e-05,
-  "qp_p95_ms": 5.743109999730223,
-  "controller_median_ms": 8.167900000444206,
-  "controller_p95_ms": 13.053070000205489,
+  "qp_p95_ms": 5.579625001428213,
+  "controller_median_ms": 8.165749999534455,
+  "controller_p95_ms": 12.1374499997728,
   "controller_overruns": 2,
   "max_q_jump_deg": 8.21742291757926,
   "stance_pwm_cmd_saturated_fraction": 0.0,
@@ -96,4 +86,3 @@ completed | [WALKING DIAGNOSTIC PASS] (not a contact-fidelity pass)
   "srbd_r_force": 0.00015,
   "srbd_formulation": "exact6_active"
 }
-Results: E:\TPK\conda_env\open_duck_mini_v2\main copy\contact_threshold_results\20261214_090122_254467\baseline_20mmps

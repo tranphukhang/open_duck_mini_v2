@@ -1,6 +1,6 @@
 {
   "reference_commit": "a7203653c6e2cb70366140fedd8f66ef76370293",
-  "git_head": "0fdb3b1aa5e845346f9bde376a2a94cc78355736",
+  "git_head": "32286edff51fc55d348f070f282c5fcd4c05b1bc",
   "source_sha256": {
     "capture_point/actuator_cfg.py": "e187c8ab12883cae6a651aae1dbfee0b403c1f1e25c7bf41019aac581c8fe9d0",
     "capture_point/model_based/actuator_interface.py": "cc6c4f7a9d78dee2eaebd466c95b7cfc56ead1f05e5b90175af0b8356bb1a1ca",
@@ -32,7 +32,7 @@
     "xmls/open_duck_mini_v7.xml": "043b1196688e17fbce5eb3c11ce171071a4afea2d467c44c85051a2d29f32055",
     "xmls/scene_flat_terrian_v7.xml": "07371e828b39316de4d98e4b4cfdc4d50efef16a9fdfd49008e1e9d859c536b8"
   },
-  "script_sha256": "df96dc445835e4ccf20fbe8f51c20120b84a0e2ad9439c2685eb2c31b0531b5c",
+  "script_sha256": "de4429661a37dd49cff281109ac2a75dee0e4d8d811b9f814b6ee64def8ad7e5",
   "versions": {
     "mujoco": "4.1.0",
     "numpy": "2.5.5",
@@ -40,7 +40,6 @@
     "better-actuator-models": "1.0.3",
     "osqp": "1.1.3"
   },
-  "python": "3.12.16 | packaged by conda-forge | (main, Oct 26 2026, 11:29:01) [MSC v.1944 64 bit (AMD64)]",
   "planning": {
     "dt": 0.02,
     "dsp": 0.04,
@@ -87,32 +86,9 @@
     "constraint_tol": 0.0001,
     "max_iter": 10000
   },
-  "srbd_formulation": "exact6_active",
-  "speeds_mps": [
-    0.02,
-    0.06
-  ],
   "duration_s": 6.0,
   "gui": true,
-  "thresholds_N": [
-    1.0,
-    0.5,
-    0.1,
-    0.01,
-    0.001,
-    0.0
-  ],
-  "criteria": [
-    "fz_gt_1N",
-    "fz_gt_0.5N",
-    "fz_gt_0.1N",
-    "fz_gt_0.01N",
-    "fz_gt_0.001N",
-    "fz_gt_0N",
-    "contact_count_gt_0"
-  ],
   "eval_start_s": 1.0,
   "eval_end_s": 6.0,
-  "physics_dt_s": 0.0005,
-  "method": "Native baseline simulation; threshold changes only in offline analysis"
+  "method": "Native controller, read-only runtime logging; no source edits; timing includes instrumentation overhead"
 }
