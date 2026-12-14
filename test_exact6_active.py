@@ -6,6 +6,7 @@ Default: 4 closed-loop runs (2 modes x 20/60 mm/s, 6 s), native plots/CSV.
   python test_exact6_active.py --gui
   python test_exact6_active.py
   python test_exact6_active.py --duration 16 --compact
+  python test_exact6_active.py --reanalyze PATH_TO_EXISTING_RESULTS
 Solver/coordinate conversion reused from supplied compare_line_v7.py at a638b09.
 """
 import os, sys
@@ -18,7 +19,7 @@ from dataclasses import asdict
 from types import SimpleNamespace
 from datetime import datetime
 import importlib.util, argparse, csv, json, hashlib
-import math, statistics as st, subprocess
+import math, statistics as st, subprocess, traceback
 from collections import Counter
 from importlib.metadata import version
 import numpy as np
@@ -680,11 +681,63 @@ def deltas(rows):
     return out
 
 
+def analyze_case(folder, row, v, duration):
+    """Analyze existing native logs; never launch or modify the controller."""
+    files=list(folder.glob('*_summary.json')); require(len(files)==1,'Missing/ambiguous native summary')
+    j=json.loads(files[0].read_text(encoding='utf-8')); row.update(j)
+    row['status']='incomplete'; check_summary(j,v,duration)
+    stem=files[0].name.removesuffix('_summary.json'); ctl=folder/(stem+'_control.csv'); phy=folder/(stem+'_physics.csv')
+    row.update(control_metrics(ctl,1,duration))
+    row.update(qp_metrics(ctl,duration))
+    # Reuse native 1..6s column names for 6s only; for 16s retain
+    # original summary and separately label full 1..16s contact metrics.
+    pm=physics_metrics(phy,duration,folder/'step_events.csv')
+    if duration!=6.:
+        for key in ('dsp_match_1to6s','ssp_match_1to6s'):
+            pm[key.replace('1to6s','1to16s')]=pm.pop(key)
+    row.update(pm)
+    row.update(distance_abs_error_mm=1000*abs(j['dx_m']-j['request_m']),
+        distance_signed_error_mm=1000*(j['dx_m']-j['request_m']),
+        com_x_rmse_mm=1000*j['com_ref_rmse_m'][0],com_y_rmse_mm=1000*j['com_ref_rmse_m'][1],
+        com_z_rmse_mm=1000*j['com_ref_rmse_m'][2],status='ok')
+    return j, phy
+
+
+def reanalyze(out):
+    """Recover complete logs from a previous run without repeating simulation."""
+    out=out.resolve()
+    info=json.loads((out/'manifest.json').read_text(encoding='utf-8-sig'))
+    require(info['reference_commit']==REV and info['source_sha256']==EXPECTED_SOURCE,
+            'Existing result manifest does not match the bal05 source')
+    require(info['modes']==list(AB_MODES) and info['case_order']==[[mode,v] for v in (.02,.06) for mode in AB_MODES],
+            'Unexpected cases in manifest')
+    duration=float(info['duration_s']); require(duration in (6.,16.),'Unexpected duration')
+    rows=[]; failed=False
+    for mode,v in [(mode,v) for v in (.02,.06) for mode in AB_MODES]:
+        folder=out/f'{mode}_{1000*v:g}mmps'
+        row=dict(mode=mode,vx_mps=v,status='error',folder=folder.name,
+            decision_vars=120 if mode=='point' else 72,constraint_rows=220 if mode=='point' else 120)
+        try:
+            j,_=analyze_case(folder,row,v,duration)
+            if not j['walking_diagnostic_pass']: failed=True
+            print(f"{folder.name}: {j['stop']} | pass={j['walking_diagnostic_pass']} | controller P95={row['controller_p95_ms']:.3f} ms",flush=True)
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError) as e:
+            row.update(status='error',error=str(e)); failed=True
+            print(f'{folder.name}: FAILED: {e}',flush=True)
+        rows.append(row)
+    dump_csv(out/'comparison_recovered.csv',rows)
+    d=deltas(rows)
+    if d: dump_csv(out/'paired_deltas_recovered.csv',d)
+    print('Recovered results:',out/'comparison_recovered.csv',flush=True)
+    return int(failed)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--root',type=Path,default=Path(__file__).resolve().parent)
     p.add_argument('--gui',action='store_true'); p.add_argument('--no-plot',action='store_true')
     p.add_argument('--plot',action='store_true',help='Native plots are enabled by default')
+    p.add_argument('--reanalyze',type=Path,help='Recover metrics from an existing result folder without simulation')
     p.add_argument('--check',action='store_true',help='Verify source hashes; do not run simulation')
     p.add_argument('--dry-run',action='store_true',help='Verify source and print four run commands')
     p.add_argument('--compact',action='store_true',help='Remove physics CSV only after successful analysis')
@@ -694,6 +747,9 @@ def main():
     p.add_argument('--worker',choices=AB_MODES,help=argparse.SUPPRESS)
     p.add_argument('--worker-vx',type=float,choices=(.02,.06),help=argparse.SUPPRESS)
     a=p.parse_args(); root=a.root.resolve()
+    if a.reanalyze is not None:
+        if a.worker or a.check or a.dry_run or a.out: p.error('--reanalyze is a separate operation')
+        return reanalyze(a.reanalyze)
     if a.duration not in (6.,16.) or not math.isfinite(a.timeout) or a.timeout<=0: p.error('Use --duration 6 or 16 and positive timeout')
     if a.worker:
         if a.out is None or a.worker_vx is None: p.error('Internal worker missing parameters')
@@ -733,22 +789,7 @@ def main():
             with (folder/'run.log').open('w',encoding='utf-8') as log:
                 ret=subprocess.run(cmd,cwd=root,stdout=log,stderr=subprocess.STDOUT,timeout=a.timeout)
             require(ret.returncode==0,f'Worker exit {ret.returncode}; see run.log')
-            files=list(folder.glob('*_summary.json')); require(len(files)==1,'Missing/ambiguous native summary')
-            j=json.loads(files[0].read_text(encoding='utf-8')); row.update(j)
-            row['status']='incomplete'; check_summary(j,v,a.duration)
-            stem=files[0].name.removesuffix('_summary.json'); ctl=folder/(stem+'_control.csv'); phy=folder/(stem+'_physics.csv')
-            row.update(control_metrics(ctl,1,a.duration),qp_metrics(ctl,a.duration))
-            # Reuse native 1..6s column names for 6s only; for 16s retain
-            # original summary and separately label full 1..16s contact metrics.
-            pm=physics_metrics(phy,a.duration,folder/'step_events.csv')
-            if a.duration!=6.:
-                for key in ('dsp_match_1to6s','ssp_match_1to6s'):
-                    pm[key.replace('1to6s','1to16s')]=pm.pop(key)
-            row.update(pm)
-            row.update(distance_abs_error_mm=1000*abs(j['dx_m']-j['request_m']),
-                distance_signed_error_mm=1000*(j['dx_m']-j['request_m']),
-                com_x_rmse_mm=1000*j['com_ref_rmse_m'][0],com_y_rmse_mm=1000*j['com_ref_rmse_m'][1],
-                com_z_rmse_mm=1000*j['com_ref_rmse_m'][2],status='ok')
+            j,phy=analyze_case(folder,row,v,a.duration)
             require(check_source(root)==source_hashes,'Source changed during test')
             if not j['walking_diagnostic_pass']: failed=True
             if a.compact and j['walking_diagnostic_pass']: phy.unlink()
@@ -757,6 +798,7 @@ def main():
                 f"over20={row['controller_over_20ms']} | QP={row['qp_solved']}/{j['control_samples']} solved, inaccurate={row['qp_solved_inaccurate']}",flush=True)
         except (OSError,ValueError,KeyError,TypeError,RuntimeError,subprocess.TimeoutExpired) as e:
             row.update(status='error',error=str(e)); failed=True; print('  FAILED:',e,flush=True)
+            (folder/'analysis_error.log').write_text(traceback.format_exc(),encoding='utf-8')
         rows.append(row); dump_csv(out/'comparison.csv',rows)
         d=deltas(rows)
         if d: dump_csv(out/'paired_deltas.csv',d)
