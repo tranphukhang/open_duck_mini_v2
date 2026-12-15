@@ -20,7 +20,7 @@ class PlanningConfig:
     q_vel: float = .08  # V7 bal05
     r_jerk: float = 1.5e-7  # V7 bal05
     max_vx: float = .06
-    ramp_duration: float = .8
+    ramp_duration: float = .4
 
     def __post_init__(self):
         vals=(self.dt,self.dsp,self.ssp,self.step_width,self.com_height,self.gravity,
