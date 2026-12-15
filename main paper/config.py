@@ -15,7 +15,7 @@ class PlanningConfig:
     lipm_dt: float = .02
     lipm_horizon: float = .8
     srbd_dt: float = .02
-    srbd_steps: int = 10
+    srbd_steps: int = 20
     q_zmp: float = 1.
     q_vel: float = .08  # V7 bal05
     r_jerk: float = 1.5e-7  # V7 bal05
