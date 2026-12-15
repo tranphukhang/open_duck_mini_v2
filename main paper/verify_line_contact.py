@@ -10,7 +10,7 @@ from .srbd_model import condense
 
 def main():
     rng=np.random.default_rng(2026)
-    c=SimpleNamespace(mu=.6,point_cap=15.,foot_cap=30.)
+    c=SimpleNamespace(mu=.8,point_cap=15.,foot_cap=30.)
     T,_,C,l,h=local_wrench5(0,c)
     f=rng.normal(size=(10000,2,3)); f[...,2]=rng.uniform(0,c.point_cap,(len(f),2))
     f[...,:2]*=rng.uniform(0,1,(len(f),2,1))*c.mu*f[...,2,None]/np.maximum(np.abs(f[...,:2]).sum(-1,keepdims=True),1e-12)

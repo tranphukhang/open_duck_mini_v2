@@ -258,7 +258,7 @@ def main():
     ap.add_argument('--no-zoom',action='store_true')
     ap.add_argument('--gait-period',type=float,default=.4)
     ap.add_argument('--line-half-length',type=float,default=.036)
-    ap.add_argument('--mu',type=float,default=.6)
+    ap.add_argument('--mu',type=float,default=.8)
     ap.add_argument('--point-cap',type=float,default=15.)
     ap.add_argument('--foot-cap',type=float,default=30.)
     ap.add_argument('--torque-limit',type=float,default=3.3245)
