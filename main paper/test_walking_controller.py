@@ -186,7 +186,7 @@ def main():
         lipm_horizon=0.8,
 
         srbd_dt=dt,
-        srbd_steps=round(0.4 / dt),
+        srbd_steps=round(0.2 / dt),
     )
     require(np.isfinite(args.stand_time) and 0<=args.stand_time<args.duration and abs(round(args.stand_time/cfg.dt)*cfg.dt-args.stand_time)<1e-9,'Invalid stand-time (must align to dt and be less than duration)')
     print(f'Control {cfg.dt*1000:g} ms | LIPM {cfg.lipm_dt*1000:g} ms x {cfg.horizon_ticks} = {cfg.lipm_horizon:g}s | SRBD {cfg.srbd_dt*1000:g} ms x {cfg.srbd_steps} = {cfg.srbd_dt*cfg.srbd_steps:g}s')
