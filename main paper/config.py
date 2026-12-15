@@ -10,7 +10,7 @@ class PlanningConfig:
     ssp: float = .16
     step_width: float = HOME_STEP_WIDTH
     swing_height: float = .008
-    com_height: float = .18035  # above floor, not base height
+    com_height: float = .18  # above floor, not base height
     gravity: float = 9.81
     lipm_dt: float = .02
     lipm_horizon: float = .8

@@ -1,0 +1,76 @@
+{
+  "control_csv": "E:\\TPK\\conda_env\\open_duck_mini_v2\\main paper\\results\\variable_12s8_z180\\walk_LIPM20msN40_SRBD20msN10_20mmps_50Hz_D40_S160_H8_12.8s_euler_split0_emf0.8_vg2_qy15_qvy1_nominal_ahead1_stand1.2s_variable_control.csv",
+  "physics_csv": "E:\\TPK\\conda_env\\open_duck_mini_v2\\main paper\\results\\variable_12s8_z180\\walk_LIPM20msN40_SRBD20msN10_20mmps_50Hz_D40_S160_H8_12.8s_euler_split0_emf0.8_vg2_qy15_qvy1_nominal_ahead1_stand1.2s_variable_physics.csv",
+  "summary_stop": "completed",
+  "srbd_formulation": "wrench5_active",
+  "max_abs_Mx_Nm": 0.0,
+  "zmp_planning_rmse_m": {
+    "x": 0.0016187861366273955,
+    "y": 0.02690654043011224
+  },
+  "body_rpy_rmse_deg": {
+    "roll": 1.6016620255564245,
+    "pitch": 0.9550449336550981,
+    "yaw": 0.8654265196057889
+  },
+  "body_omega_rmse_rad_s": {
+    "x": 0.45269871980838616,
+    "y": 0.21872780946576026,
+    "z": 0.21776520858358056
+  },
+  "duration_s": 12.800000000004152,
+  "control_samples": 640,
+  "physics_samples": 25600,
+  "gait_period_s": 0.4,
+  "complete_cycles": 32,
+  "vx_rmse_mps": 0.034826450899528544,
+  "vx_cycle_mean_rmse_mps": 0.0033583821902752227,
+  "com_rmse_m": {
+    "x": 0.0024063830126294173,
+    "y": 0.004364376134194911,
+    "z": 0.0013623217335485902
+  },
+  "peak_actual_joint_torque_Nm": 3.2288811541311793,
+  "torque_limit_Nm": 3.3245,
+  "joint_samples_above_limit": 0,
+  "line_contact_parameters": {
+    "a_m": 0.036,
+    "mu": 0.8,
+    "point_cap_N": 15.0,
+    "foot_cap_N": 30.0
+  },
+  "optimal_wrench_checks": {
+    "L": {
+      "peak_abs_F_N": {
+        "x": 3.5268806754565714,
+        "y": 11.428436563838513,
+        "z": 20.969612747819703
+      },
+      "peak_abs_M_Nm": {
+        "x": 0.0,
+        "y": 0.5399999879544369,
+        "z": 0.2038407821287901
+      },
+      "max_projected_constraint_violation_N": 1.3322676295501878e-15,
+      "max_swing_force_N": 0.0,
+      "max_swing_moment_Nm": 0.0
+    },
+    "R": {
+      "peak_abs_F_N": {
+        "x": 3.3900490089704647,
+        "y": 12.62345711084729,
+        "z": 25.373413507516887
+      },
+      "peak_abs_M_Nm": {
+        "x": 0.0,
+        "y": 0.5399999760681875,
+        "z": 0.18686149934639087
+      },
+      "max_projected_constraint_violation_N": 1.509903302902301e-15,
+      "max_swing_force_N": 0.0,
+      "max_swing_moment_Nm": 0.0
+    }
+  },
+  "controller_p95_ms": 10.509234999517501,
+  "controller_overruns": 2
+}

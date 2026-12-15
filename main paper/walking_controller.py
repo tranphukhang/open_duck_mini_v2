@@ -73,6 +73,7 @@ class WalkingController(StandingController):
         M = self.planning.preview_ticks
         m = M+1
         p0 = self.com_home.copy()
+        p0[2] = self.planner.floor_z + self.planning.com_height
         feet0 = self.feet_home.copy()
         cmd = StandingCommand(p0, np.ones(2,dtype=bool), feet0)
         q,out,ff,inv,proj = self.compute(state,cmd)

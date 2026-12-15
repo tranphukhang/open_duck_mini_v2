@@ -55,7 +55,14 @@ def run(args,cfg):
     weights=list(SRBDConfig().q); weights[1]=args.qy; weights[7]=args.qvy
     c=WalkingController(m,d,bam,planning=cfg,srbd=SRBDConfig(q=tuple(weights),discretization=args.discretization,split_transitions=args.split),vx=args.vx,back_emf=args.emf,velocity_gain=args.velocity_gain,ik_base=args.ik_base,lookahead=args.swing_lookahead)
     if args.variable:
-        c.profile=VelocityPreview(initial=0.,ramps=((0.,.8,.02),(6.,.8,.06),(12.,.8,.04)))
+        c.profile = VelocityPreview(
+            initial=0.,
+            ramps=(
+                (0.,  .8, .02),
+                (3.6, .8, .06),
+                (7.6, .8, .04),
+            )
+        )
         c.planner.reset(c.com_home,c.feet_home,c.profile)
     if args.stand_time > 0:
         c.configure_startup(args.stand_time)
