@@ -1,4 +1,4 @@
-"""Known absolute-time vx profile, exact quintic ramp integration. vy=0.
+"""Known absolute-time vx profile, exact linear ramp integration. vy=0.
 A profile is immutable; replacing it mid-step does not alter committed landing.
 """
 from dataclasses import dataclass
@@ -25,14 +25,14 @@ class VelocityPreview:
         out=np.full_like(t,self.initial); old=self.initial
         for start,dur,new in self.ramps:
             s=np.clip((t-start)/dur,0,1) if dur else (t>=start).astype(float)
-            out+=(new-old)*s**3*(10+s*(-15+6*s)); old=new
+            out+=(new-old)*s; old=new
         return out
     def primitive(self,t):
         t=np.asarray(t,dtype=float); out=self.initial*t; old=self.initial
         for start,dur,new in self.ramps:
             x=t-start
             if dur:
-                s=np.clip(x/dur,0,1); r=dur*s**4*(2.5+s*(-3+s))+np.maximum(x-dur,0.)
+                s=np.clip(x/dur,0,1); r=0.5*dur*s**2+np.maximum(x-dur,0.)
             else: r=np.maximum(x,0.)
             out=out+(new-old)*r; old=new
         return out

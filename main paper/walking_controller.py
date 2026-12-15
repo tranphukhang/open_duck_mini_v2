@@ -2,12 +2,12 @@
 No contact gating, CP, WBIK, ideal motor torque, or model modifications.
 Contact belongs to [t_k,t_k+dt); swing IK target at selected sample.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import numpy as np
 from .config import PlanningConfig
 from .motion_planner import MotionPlanner
 from .velocity_preview import VelocityPreview
-from .srbd_mpc import SRBDConfig, reference_from_preview
+from .srbd_mpc import SRBDConfig, reference_from_preview, standing_reference
 from .standing_controller import StandingController, StandingCommand
 
 
@@ -53,8 +53,61 @@ class WalkingController(StandingController):
         self.planner=MotionPlanner(planning,floor_z=float(data.geom_xpos[self.est.floor_id,2]))
         self.planner.reset(self.com_home,self.feet_home,self.profile)
 
+    def configure_startup(self, stand_time):
+        """Stand with both feet down; keep absolute command and local walking clocks."""
+        stand_time = float(stand_time)
+        ticks = round(stand_time / self.planning.dt)
+        if not np.isfinite(stand_time) or stand_time < 0 or abs(ticks*self.planning.dt-stand_time)>1e-9:
+            raise ValueError('stand-time must be a nonnegative multiple of control dt')
+        if abs(float(self.data.time)) > 1e-9:
+            raise ValueError('Configure startup before stepping physics')
+        self._stand_time = ticks*self.planning.dt
+        self._walking_profile = self.profile
+        self._startup_transition_done = False
+        self.profile = VelocityPreview(initial=self._walking_profile.initial,
+            ramps=tuple((t+self._stand_time,d,v) for t,d,v in self._walking_profile.ramps))
+
+    def _compute_startup_standing(self, state):
+        """Reuse validated standing controller; no swing and no walking clock advance."""
+        from .motion_planner import MotionPreview
+        M = self.planning.preview_ticks
+        m = M+1
+        p0 = self.com_home.copy()
+        feet0 = self.feet_home.copy()
+        cmd = StandingCommand(p0, np.ones(2,dtype=bool), feet0)
+        q,out,ff,inv,proj = self.compute(state,cmd)
+        ref = standing_reference(state,p0,dt=self.dt,N=self.N,contact=cmd.contact)
+        feet = np.tile(feet0,(m,1,1))
+        fp = feet.copy(); fp[:,:,2] = self.planner.floor_z
+        # Static ZMP target for the hold, NOT a solved LIPM prediction.
+        # contact_pos retains MotionPreview's existing E-projection convention.
+        z = np.tile(p0[:2],(m,1))
+        p = MotionPreview(
+            time=state.time+np.arange(m)*self.planning.dt,
+            com_pos=np.tile(p0,(m,1)), com_vel=np.zeros((m,3)), com_acc=np.zeros((m,3)),
+            zmp_ref=z.copy(), zmp=z.copy(), velocity_ref=np.zeros((m,2)),
+            contact=np.ones((m,2),dtype=bool), feet_pos=feet, contact_pos=fp,
+            feet_vel=np.zeros_like(feet), feet_acc=np.zeros_like(feet),
+            landing=np.tile(feet0[1],(m,1)), stance=np.full(m,-1,dtype=int),
+            step=np.full(m,-1,dtype=int),
+            srbd_indices=np.arange(self.planning.srbd_steps+1)*self.planning.ticks(self.planning.srbd_dt),
+            jerk=np.zeros((M,2)), jerk_substeps=np.zeros((M,self.planning.lipm_substeps,2)))
+        return WalkingOutput(q,p,ref,out,ff,inv,cmd,proj,np.zeros(2),self.lookahead)
+
     def compute_walking(self,state):
-        p=self.planner.advance(self.profile)
+        hold = getattr(self,'_stand_time',0.)
+        if hold > 0 and state.time < hold-1e-8:
+            return self._compute_startup_standing(state)
+        if hold > 0:
+            if not self._startup_transition_done:
+                # Re-anchor at settled state, without resetting MuJoCo or actuator.
+                self.planner.reset(state.com_pos,state.feet_pos,self._walking_profile,com_vel=state.com_vel)
+                self._startup_transition_done = True
+            p=self.planner.advance(self._walking_profile)
+            # Local planner clock -> absolute simulation clock for SRBD and CSV.
+            p=replace(p,time=p.time+hold)
+        else:
+            p=self.planner.advance(self.profile)
         ref=reference_from_preview(state,p,split=self.mpc.cfg.split_transitions)
         out=self.mpc.solve(state,ref)
         # Work uses LIPM CoM velocity for the empirical velocity feedforward.

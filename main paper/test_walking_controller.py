@@ -57,10 +57,14 @@ def run(args,cfg):
     if args.variable:
         c.profile=VelocityPreview(initial=0.,ramps=((0.,.8,.02),(6.,.8,.06),(12.,.8,.04)))
         c.planner.reset(c.com_home,c.feet_home,c.profile)
+    if args.stand_time > 0:
+        c.configure_startup(args.stand_time)
     dt=float(m.opt.timestep); n=round(cfg.dt/dt); K=round(args.duration/cfg.dt)
     require(abs(n*dt-cfg.dt)<1e-10 and abs(K*cfg.dt-args.duration)<1e-9,'Duration/control period not aligned')
     root=args.out; root.mkdir(parents=True,exist_ok=True)
     stem=f'walk_LIPM{cfg.lipm_dt*1000:g}msN{cfg.horizon_ticks}_SRBD{cfg.srbd_dt*1000:g}msN{cfg.srbd_steps}_{args.vx*1000:g}mmps_{args.hz}Hz_D{args.dsp_ms:g}_S{args.ssp_ms:g}_H{args.height_mm:g}_{args.duration:g}s_{args.discretization}_split{int(args.split)}_emf{args.emf:g}_vg{args.velocity_gain:g}_qy{args.qy:g}_qvy{args.qvy:g}_{args.ik_base}_ahead{args.swing_lookahead}'
+    if args.stand_time > 0: stem+=f'_stand{args.stand_time:g}s'
+    if args.variable: stem+='_variable'
     ctl=[]; phy=[]; stop='completed'; qprev=d.qpos[c.kin.qpos_ids].copy()
     context=nullcontext(None)
     if args.gui:
@@ -84,14 +88,14 @@ def run(args,cfg):
                         R=s.contact_rot[i]; f=wE[i,:3]; moment=wE[i,3:]+np.cross(feet[i]-s.contact_pos[i],f)
                         w[i]=np.r_[R.T@f,R.T@moment]
                     tilt=float(np.rad2deg(np.arccos(np.clip(d.xmat[c.kin.base_id].reshape(3,3)[2,2],-1,1))))
-                    row={'t_start_s':float(d.time-dt),'t_end_s':float(d.time),'tick':k,'step':int(p.step[0]),'plan_L':int(active[0]),'plan_R':int(active[1]),'load_L':int(loaded[0]),'load_R':int(loaded[1]),'count_L':int(count[0]),'count_R':int(count[1]),'tilt_deg':tilt}
+                    row={'t_start_s':float(d.time-dt),'t_end_s':float(d.time),'tick':k,'mode':'standing' if p.step[0]<0 else 'walking','step':int(p.step[0]),'plan_L':int(active[0]),'plan_R':int(active[1]),'load_L':int(loaded[0]),'load_R':int(loaded[1]),'count_L':int(count[0]),'count_R':int(count[1]),'tilt_deg':tilt}
                     row.update(flatten('com',d.subtree_com[c.kin.base_id],['x','y','z'])); row.update(flatten('feet',feet,['Lx','Ly','Lz','Rx','Ry','Rz'])); row.update(flatten('w_cmd_F',out.wrench_F,WN)); row.update(flatten('w_meas_at_cmdF',w,WN)); row.update(flatten('cop_F',cop,['Lx','Ly','Rx','Ry'])); row.update(flatten('tau_cmd',ff.tau_des,JOINT_NAMES)); row.update(flatten('tau_actual',d.qfrc_actuator[c.kin.dof_ids],JOINT_NAMES)); row.update(flatten('q',d.qpos[c.kin.qpos_ids],JOINT_NAMES)); row.update(flatten('dq',d.qvel[c.kin.dof_ids],JOINT_NAMES)); row.update(flatten('q_cmd',q,JOINT_NAMES)); row.update(flatten('q_delayed',bam.q_target_delayed,JOINT_NAMES)); phy.append(row); step_rows.append(row)
                     if tilt>args.stop_tilt or row['com_z']<.10:
                         stop=f'safety stop at {d.time:.4f}s: tilt {tilt:.2f} deg, CoM z {row["com_z"]:.4f}m'; break
                 end=c.est.update(d); mean=np.mean([[r['w_meas_at_cmdF_'+key] for key in WN] for r in step_rows],axis=0).reshape(2,6)
                 # At a partial interval use the matching planned time (linear interpolation).
                 a=np.clip((d.time-t0)/cfg.dt,0,1); pref=(1-a)*p.com_pos[0]+a*p.com_pos[1]; vref=(1-a)*p.com_vel[0]+a*p.com_vel[1]
-                row={'t_start_s':t0,'t_end_s':float(d.time),'step':int(p.step[0]),'stance':int(p.stance[0]),'plan_L':int(active[0]),'plan_R':int(active[1]),'vx_command_mps':float(c.profile.velocity(d.time)),'vx_ff_mps':float(p.com_vel[0,0]),'tilt_deg':step_rows[-1]['tilt_deg'],'qp_ms':out.elapsed_ms,'solver_ms':out.solver_ms,'controller_ms':ms,'qp_status':out.status,'qp_iterations':out.iterations,'qp_violation':out.constraint_violation,'qp_nodes':len(o.reference.contact),'mixed_intervals':int(o.reference.mixed_contact.sum()),'max_q_jump_deg':float(np.rad2deg(np.max(np.abs(q-qprev)))),'stance_pwm_cmd_sat_fraction':float(np.mean(inv.pwm_saturated[mask])),'stance_angle_clip_fraction':float(np.mean(inv.angle_saturated[mask])),'stance_infeasible_fraction':float(np.mean(~inv.feasible[mask])),'contact_match_fraction':float(np.mean([r['plan_L']==r['load_L'] and r['plan_R']==r['load_R'] for r in step_rows]))}
+                row={'t_start_s':t0,'t_end_s':float(d.time),'mode':'standing' if p.step[0]<0 else 'walking','step':int(p.step[0]),'stance':int(p.stance[0]),'plan_L':int(active[0]),'plan_R':int(active[1]),'vx_command_mps':float(c.profile.velocity(d.time)),'vx_ff_mps':float(p.com_vel[0,0]),'tilt_deg':step_rows[-1]['tilt_deg'],'qp_ms':out.elapsed_ms,'solver_ms':out.solver_ms,'controller_ms':ms,'qp_status':out.status,'qp_iterations':out.iterations,'qp_violation':out.constraint_violation,'qp_nodes':len(o.reference.contact),'mixed_intervals':int(o.reference.mixed_contact.sum()),'max_q_jump_deg':float(np.rad2deg(np.max(np.abs(q-qprev)))),'stance_pwm_cmd_sat_fraction':float(np.mean(inv.pwm_saturated[mask])),'stance_angle_clip_fraction':float(np.mean(inv.angle_saturated[mask])),'stance_infeasible_fraction':float(np.mean(~inv.feasible[mask])),'contact_match_fraction':float(np.mean([r['plan_L']==r['load_L'] and r['plan_R']==r['load_R'] for r in step_rows]))}
                 row.update(flatten('com',end.com_pos,['x','y','z'])); row.update(flatten('com_ref',pref,['x','y','z'])); row.update(flatten('vel',end.com_vel,['x','y','z'])); row.update(flatten('vel_ref',vref,['x','y','z'])); row.update(flatten('rpy_deg',np.rad2deg(end.base_rpy),['roll','pitch','yaw'])); row.update(flatten('omega',end.base_omega,['x','y','z'])); row.update(flatten('zmp_ref',(1-a)*p.zmp_ref[0]+a*p.zmp_ref[1],['x','y'])); row.update(flatten('zmp',(1-a)*p.zmp[0]+a*p.zmp[1],['x','y'])); row.update(flatten('feet',end.feet_pos,['Lx','Ly','Lz','Rx','Ry','Rz'])); row.update(flatten('feet_ref',o.command.swing_target,['Lx','Ly','Lz','Rx','Ry','Rz'])); row.update(flatten('ik_projection_B',o.projection_B,['Lx','Ly','Lz','Rx','Ry','Rz'])); row.update(flatten('ik_wrist_distance',o.wrist_distance,['L','R'])); row.update(flatten('landing',p.landing[0],['x','y','z'])); row.update(flatten('w_cmd_F',out.wrench_F,WN)); row.update(flatten('w_meas_at_cmdF',mean,WN)); row.update(flatten('tau_des',ff.tau_des,JOINT_NAMES)); row.update(flatten('tau_v',ff.velocity_comp,JOINT_NAMES)); row.update(flatten('base_residual',ff.base_residual_mj)); row.update(flatten('q_cmd',q,JOINT_NAMES)); ctl.append(row); qprev=q.copy()
                 if view is not None and not view.frame(end,o.command,out.wrench_F[:,2],w[:,2],force=(stop!='completed' or k==K-1)) and stop=='completed': stop='viewer closed'
                 if stop!='completed': break
@@ -105,6 +109,9 @@ def run(args,cfg):
                    srbd_q=list(c.mpc.cfg.q),srbd_r_force=c.mpc.cfg.r_force)
     summary['srbd_formulation']=c.mpc.formulation
     summary['command_profile']='variable_20_60_40' if args.variable else 'constant_target'
+    summary['stand_time_s']=args.stand_time
+    summary['velocity_ramp']='linear'
+    summary['command_ramps']=list(c.profile.ramps)
     (root/(stem+'_summary.json')).write_text(json.dumps(summary,indent=2,allow_nan=False),encoding='utf-8')
     if args.plot and ctl and phy: plot(root/stem,ctl,phy)
     print(json.dumps(summary,indent=2,allow_nan=False)); print('Results:',root.resolve()); return summary
@@ -114,10 +121,11 @@ def summarize(args,cfg,c,ctl,phy,stop,endtime,joints):
     s={'stop':stop,'time_s':endtime,'hz':args.hz,'vx_mps':args.vx,'dsp_ms':args.dsp_ms,'ssp_ms':args.ssp_ms,'height_mm':args.height_mm,'emf':args.emf,'velocity_gain':args.velocity_gain,'qy':args.qy,'qvy':args.qvy,'discretization':args.discretization,'split':args.split,'ik_base':args.ik_base,'swing_lookahead':args.swing_lookahead,'gui':args.gui,'control_samples':len(ctl),'physics_samples':len(phy),'lipm_dt_s':cfg.lipm_dt,'lipm_steps':cfg.horizon_ticks,'lipm_horizon_s':cfg.lipm_horizon,'srbd_dt_s':cfg.srbd_dt,'srbd_steps':cfg.srbd_steps,'srbd_horizon_s':cfg.srbd_dt*cfg.srbd_steps}
     if not ctl or not phy: s['walking_diagnostic_pass']=False; return s
     get=lambda rows,key: np.array([r[key] for r in rows],dtype=float)
-    t=get(ctl,'t_end_s'); tp=get(phy,'t_start_s'); actual=np.column_stack([get(phy,'load_'+i) for i in 'LR']).astype(bool); plan=np.column_stack([get(phy,'plan_'+i) for i in 'LR']).astype(bool); match=np.all(actual==plan,axis=1); dsp=plan.all(axis=1); ssp=plan.sum(axis=1)==1; both=actual.all(axis=1); tail=(tp>=1-1e-8)&(tp<6-1e-8)
+    t=get(ctl,'t_end_s'); tp=get(phy,'t_start_s'); actual=np.column_stack([get(phy,'load_'+i) for i in 'LR']).astype(bool); plan=np.column_stack([get(phy,'plan_'+i) for i in 'LR']).astype(bool); match=np.all(actual==plan,axis=1); walking=tp>=args.stand_time-1e-8; dsp=plan.all(axis=1)&walking; ssp=(plan.sum(axis=1)==1)&walking; both=actual.all(axis=1); tail=(tp>=args.stand_time+1-1e-8)&(tp<args.stand_time+6-1e-8)
     frac=lambda v: float(np.mean(v)) if len(v) else None
     err=get(ctl,'vel_x')-get(ctl,'vx_command_mps'); blocks=[]; b=round(cfg.gait_period/cfg.dt)
-    for k in range(0,len(err)-b+1,b): blocks.append(float(np.mean(err[k:k+b])))
+    walk_err=err[get(ctl,'t_start_s')>=args.stand_time-1e-8]
+    for k in range(0,len(walk_err)-b+1,b): blocks.append(float(np.mean(walk_err[k:k+b])))
     werr=np.array([[r['w_cmd_F_'+n]-r['w_meas_at_cmdF_'+n] for n in WN] for r in phy]).reshape(-1,2,6)
     tauerr=np.array([[r['tau_actual_'+n]-r['tau_cmd_'+n] for n in joints] for r in phy]); act=np.repeat(plan,5,axis=1)
     dx=float(phy[-1]['com_x']-c.com_home[0]); dy=float(phy[-1]['com_y']-c.com_home[1]); req=float(c.profile.integrate(0,endtime)); tilt=float(get(phy,'tilt_deg').max())
@@ -158,9 +166,10 @@ def plot(path,ctl,phy):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--hz',type=int,choices=[50],default=50); p.add_argument('--vx',type=float,default=.02); p.add_argument('--duration',type=float,default=6.); p.add_argument('--dsp-ms',type=float,default=40.); p.add_argument('--ssp-ms',type=float,default=160.); p.add_argument('--height-mm',type=float,default=8.); p.add_argument('--emf',type=float,default=.8); p.add_argument('--velocity-gain',type=float,default=2.); p.add_argument('--qy',type=float,default=15.); p.add_argument('--qvy',type=float,default=1.); p.add_argument('--discretization',choices=['euler','zoh'],default='euler'); p.add_argument('--split',action='store_true'); p.add_argument('--ik-base',choices=['nominal','measured'],default='nominal'); p.add_argument('--swing-lookahead',type=int,choices=[0,1],default=1); p.add_argument('--gui',action='store_true'); p.add_argument('--view-speed',type=float,default=.5); p.add_argument('--view-hold',type=float,default=1.5); p.add_argument('--plot',action='store_true'); p.add_argument('--check-plan',action='store_true'); p.add_argument('--stop-tilt',type=float,default=60.); p.add_argument('--out',type=Path,default=Path(__file__).resolve().parent/'results_walking'); p.add_argument('--variable',action='store_true',help='0.02 -> 0.06 -> 0.04 m/s at 0,6,12 s'); args=p.parse_args()
+    p.add_argument('--hz',type=int,choices=[50],default=50); p.add_argument('--vx',type=float,default=.02); p.add_argument('--duration',type=float,default=6.); p.add_argument('--dsp-ms',type=float,default=40.); p.add_argument('--ssp-ms',type=float,default=160.); p.add_argument('--height-mm',type=float,default=8.); p.add_argument('--emf',type=float,default=.8); p.add_argument('--velocity-gain',type=float,default=2.); p.add_argument('--qy',type=float,default=15.); p.add_argument('--qvy',type=float,default=1.); p.add_argument('--discretization',choices=['euler','zoh'],default='euler'); p.add_argument('--split',action='store_true'); p.add_argument('--ik-base',choices=['nominal','measured'],default='nominal'); p.add_argument('--swing-lookahead',type=int,choices=[0,1],default=1); p.add_argument('--gui',action='store_true'); p.add_argument('--view-speed',type=float,default=.5); p.add_argument('--view-hold',type=float,default=1.5); p.add_argument('--plot',action='store_true'); p.add_argument('--check-plan',action='store_true'); p.add_argument('--stop-tilt',type=float,default=60.); p.add_argument('--out',type=Path,default=Path(__file__).resolve().parent/'results_walking'); p.add_argument('--variable',action='store_true',help='0.02 -> 0.06 -> 0.04 m/s at walking time 0,6,12 s'); p.add_argument('--stand-time',type=float,default=0.,help='Initial standing duration before gait starts [s]'); args=p.parse_args()
     require(np.isfinite([args.vx,args.duration,args.dsp_ms,args.ssp_ms,args.height_mm,args.emf,args.velocity_gain,args.qy,args.qvy,args.view_speed,args.view_hold,args.stop_tilt]).all() and abs(args.vx)<=.06 and args.duration>0 and 0<=args.emf<=1 and args.qy>=0 and args.qvy>=0 and args.view_speed>0 and args.view_hold>=0 and 15<args.stop_tilt<=80,'Invalid settings')
     cfg=PlanningConfig(dt=1/args.hz,dsp=args.dsp_ms/1000,ssp=args.ssp_ms/1000,swing_height=args.height_mm/1000)
+    require(np.isfinite(args.stand_time) and 0<=args.stand_time<args.duration and abs(round(args.stand_time/cfg.dt)*cfg.dt-args.stand_time)<1e-9,'Invalid stand-time (must align to dt and be less than duration)')
     print(f'Control {cfg.dt*1000:g} ms | LIPM {cfg.lipm_dt*1000:g} ms x {cfg.horizon_ticks} = {cfg.lipm_horizon:g}s | SRBD {cfg.srbd_dt*1000:g} ms x {cfg.srbd_steps} = {cfg.srbd_dt*cfg.srbd_steps:g}s')
     test_plan(cfg)
     if not args.check_plan:
