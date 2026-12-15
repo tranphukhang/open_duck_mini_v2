@@ -46,7 +46,7 @@ def test_plan(cfg):
 
 def run(args,cfg):
     import mujoco as mj
-    from capture_point.model_based.actuator_interface import ActuatorInterface
+    from .actuator_interface import ActuatorInterface
     from .robot_kinematics import JOINT_NAMES
     from .srbd_mpc import SRBDConfig
     m=mj.MjModel.from_xml_path(str(SCENE_PATH)); d=mj.MjData(m)
@@ -173,9 +173,21 @@ def plot(path,ctl,phy):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--hz',type=int,choices=[50],default=50); p.add_argument('--vx',type=float,default=.02); p.add_argument('--duration',type=float,default=6.); p.add_argument('--dsp-ms',type=float,default=40.); p.add_argument('--ssp-ms',type=float,default=160.); p.add_argument('--height-mm',type=float,default=8.); p.add_argument('--emf',type=float,default=.8); p.add_argument('--velocity-gain',type=float,default=2.); p.add_argument('--qy',type=float,default=15.); p.add_argument('--qvy',type=float,default=1.); p.add_argument('--discretization',choices=['euler','zoh'],default='euler'); p.add_argument('--split',action='store_true'); p.add_argument('--ik-base',choices=['nominal','measured'],default='nominal'); p.add_argument('--swing-lookahead',type=int,choices=[0,1],default=1); p.add_argument('--gui',action='store_true'); p.add_argument('--view-speed',type=float,default=.5); p.add_argument('--view-hold',type=float,default=1.5); p.add_argument('--plot',action='store_true'); p.add_argument('--check-plan',action='store_true'); p.add_argument('--stop-tilt',type=float,default=60.); p.add_argument('--out',type=Path,default=Path(__file__).resolve().parent/'results_walking'); p.add_argument('--variable',action='store_true',help='0.02 -> 0.06 -> 0.04 m/s at walking time 0,6,12 s'); p.add_argument('--stand-time',type=float,default=0.,help='Initial standing duration before gait starts [s]'); args=p.parse_args()
+    p.add_argument('--hz',type=int,choices=[50, 100, 200],default=50); p.add_argument('--vx',type=float,default=.02); p.add_argument('--duration',type=float,default=6.); p.add_argument('--dsp-ms',type=float,default=40.); p.add_argument('--ssp-ms',type=float,default=160.); p.add_argument('--height-mm',type=float,default=8.); p.add_argument('--emf',type=float,default=.8); p.add_argument('--velocity-gain',type=float,default=2.); p.add_argument('--qy',type=float,default=15.); p.add_argument('--qvy',type=float,default=1.); p.add_argument('--discretization',choices=['euler','zoh'],default='euler'); p.add_argument('--split',action='store_true'); p.add_argument('--ik-base',choices=['nominal','measured'],default='nominal'); p.add_argument('--swing-lookahead',type=int,choices=[0,1],default=1); p.add_argument('--gui',action='store_true'); p.add_argument('--view-speed',type=float,default=.5); p.add_argument('--view-hold',type=float,default=1.5); p.add_argument('--plot',action='store_true'); p.add_argument('--check-plan',action='store_true'); p.add_argument('--stop-tilt',type=float,default=60.); p.add_argument('--out',type=Path,default=Path(__file__).resolve().parent/'results_walking'); p.add_argument('--variable',action='store_true',help='0.02 -> 0.06 -> 0.04 m/s at walking time 0,6,12 s'); p.add_argument('--stand-time',type=float,default=0.,help='Initial standing duration before gait starts [s]'); args=p.parse_args()
     require(np.isfinite([args.vx,args.duration,args.dsp_ms,args.ssp_ms,args.height_mm,args.emf,args.velocity_gain,args.qy,args.qvy,args.view_speed,args.view_hold,args.stop_tilt]).all() and abs(args.vx)<=.06 and args.duration>0 and 0<=args.emf<=1 and args.qy>=0 and args.qvy>=0 and args.view_speed>0 and args.view_hold>=0 and 15<args.stop_tilt<=80,'Invalid settings')
-    cfg=PlanningConfig(dt=1/args.hz,dsp=args.dsp_ms/1000,ssp=args.ssp_ms/1000,swing_height=args.height_mm/1000)
+    dt = 1.0 / args.hz
+    cfg = PlanningConfig(
+        dt=dt,
+        dsp=args.dsp_ms / 1000,
+        ssp=args.ssp_ms / 1000,
+        swing_height=args.height_mm / 1000,
+
+        lipm_dt=dt,
+        lipm_horizon=0.8,
+
+        srbd_dt=dt,
+        srbd_steps=round(0.2 / dt),
+    )
     require(np.isfinite(args.stand_time) and 0<=args.stand_time<args.duration and abs(round(args.stand_time/cfg.dt)*cfg.dt-args.stand_time)<1e-9,'Invalid stand-time (must align to dt and be less than duration)')
     print(f'Control {cfg.dt*1000:g} ms | LIPM {cfg.lipm_dt*1000:g} ms x {cfg.horizon_ticks} = {cfg.lipm_horizon:g}s | SRBD {cfg.srbd_dt*1000:g} ms x {cfg.srbd_steps} = {cfg.srbd_dt*cfg.srbd_steps:g}s')
     test_plan(cfg)

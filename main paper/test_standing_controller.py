@@ -40,7 +40,7 @@ def write_csv(path,rows):
 
 def run_case(args,case,root):
     import mujoco as mj
-    from capture_point.model_based.actuator_interface import ActuatorInterface
+    from .actuator_interface import ActuatorInterface
     from .robot_kinematics import JOINT_NAMES
     from .srbd_mpc import SRBDConfig
     from .standing_controller import StandingController,command_at
