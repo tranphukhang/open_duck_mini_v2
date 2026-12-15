@@ -58,9 +58,9 @@ def run(args,cfg):
         c.profile = VelocityPreview(
             initial=0.,
             ramps=(
-               (0.,  cfg.ramp_duration, .02),
-                (2.8, cfg.ramp_duration, .06),
-                (6.4, cfg.ramp_duration, .04),
+                (0.,  cfg.ramp_duration, .02),
+                (2.4, cfg.ramp_duration, .06),
+                (5.6, cfg.ramp_duration, .04),
             )
         )
         c.planner.reset(c.com_home,c.feet_home,c.profile)
