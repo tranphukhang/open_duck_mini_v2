@@ -1,6 +1,7 @@
 """Condensed wrench5 line-contact SRBD QP, V7 bal05; no actuator commands.
 Contact schedule is commanded, not load-confirmed. First F pose measured.
 Optional split aligns prediction nodes with planned transitions.
+Point mode constrains the line wrench to zero direct moment at F.
 """
 from dataclasses import dataclass
 from time import perf_counter
@@ -28,7 +29,10 @@ class SRBDConfig:
     eps_rel: float=1e-6
     constraint_tol: float=1e-4
     max_iter: int=10000
+    contact_model: str='line'
     def __post_init__(self):
+        if self.contact_model not in ('line', 'point'):
+            raise ValueError("contact_model must be 'line' or 'point'")
         q=np.asarray(self.q,dtype=float)
         if q.shape!=(13,) or not np.isfinite(q).all() or np.any(q<0): raise ValueError('Invalid Q')
         vals=[self.r_force,self.mu,self.point_cap,self.foot_cap,self.gravity,self.eps_abs,self.eps_rel,self.constraint_tol]
@@ -120,6 +124,9 @@ class SRBDMPC:
             raise ValueError('Invalid mass')
         self.mass = float(mass)
         self.cfg = cfg
+        self.formulation = (
+            'wrench5_active' if cfg.contact_model == 'line' else 'wrench5_active_point'
+        )
         self.n = 5
         self.T, self.R, self.C, self.lo, self.hi = [
             np.stack(v) for v in zip(*(local_wrench5(i, cfg) for i in range(2)))
@@ -147,6 +154,18 @@ class SRBDMPC:
                 force_reference(contact, self.mass, self.cfg.gravity)
             ).ravel()[cols]
             idx = np.arange(n * len(feet)).reshape(-1, n)
+            if self.cfg.contact_model == 'point':
+                # Zero My/a and Mz/a of each active foot at its existing F origin.
+                # The remaining force satisfies the same L1 friction pyramid.
+                moment_cols = idx[:, 3:5].ravel()
+                nr = moment_cols.size
+                eq = sparse.csc_matrix(
+                    (np.ones(nr), (np.arange(nr), moment_cols)),
+                    shape=(nr, C.shape[1]),
+                )
+                C = sparse.vstack((C, eq), format='csc')
+                lo = np.concatenate((lo, np.zeros(nr)))
+                hi = np.concatenate((hi, np.zeros(nr)))
             self._plans[key] = cols, C, lo, hi, ref, idx, feet // 2, self.R[sides]
         return self._plans[key]
 
@@ -251,7 +270,13 @@ class SRBDMPC:
         cols = self.template(ref.contact)[0]
         y = np.zeros((len(ref.contact), 2, self.n))
         y.ravel()[cols] = raw
-        f = decompose_wrench5(y, c.mu)
+        if c.contact_model == 'point':
+            # The raw equalities were checked above. For roundoff cleanup only,
+            # encode the centered force as two identical virtual halves so that
+            # their net direct moment is exactly zero, also after cleanup.
+            f = np.repeat((0.5 * y[..., :3])[..., None, :], 2, axis=-2)
+        else:
+            f = decompose_wrench5(y, c.mu)
         f = clean_roundoff(f, ref.contact, c.mu, c.point_cap, c.foot_cap)
         w = point_wrench(f)
         # Report the physical F wrench and state prediction after the same roundoff cleanup.
