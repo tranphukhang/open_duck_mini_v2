@@ -33,6 +33,9 @@ class BaselineConfig:
     lipm_velocity_weight: float = 0.16
     lipm_jerk_weight: float = 4.5e-7
 
+    # Scale the lateral deviation from the command-based body position
+    body_lateral_scale: float = 0.5
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
