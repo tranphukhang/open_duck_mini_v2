@@ -1,6 +1,7 @@
 import torch
 
 from ..config import BaselineConfig
+from ..reference_frame import FrameTransform
 from .contact_scheduler import ContactScheduler
 
 
@@ -60,6 +61,26 @@ class ZMPGenerator:
         self.stop_tick[ids] = self.cfg.zmp_stop_blend_ticks
         self.was_active[ids] = False
         self.last_step[ids] = -1
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Express all stored ZMP points in the new planning frame."""
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        # All four states represent positions, not displacement vectors.
+        for name in ('p_zmp', 'last_stance_anchor',
+                     'dsp_start', 'stop_start'):
+            values = getattr(self, name)
+            values[ids] = change.points_to_new(values[ids])
+
+        # Timing, phase flags and foot-local delta remain unchanged.
 
     def foot_anchors(self, feet_pos, feet_yaw):
         """Calculate the ZMP anchor of each foot in the planning frame.
