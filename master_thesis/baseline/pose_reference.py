@@ -1,0 +1,123 @@
+import torch
+
+from .config import BaselineConfig
+from .kinematics import RobotKinematics
+
+
+class PoseReference:
+    def __init__(self, cfg: BaselineConfig, kinematics: RobotKinematics):
+        self.cfg = cfg
+        self.device = torch.device(cfg.device)
+        self.dtype = cfg.dtype
+
+        if not 0.0 <= cfg.body_lateral_scale <= 1.0:
+            raise ValueError('Invalid body lateral scale')
+
+        # Use the actual home pose of the robot model.
+        home = kinematics.home()
+        self.home_body_pos = home['body_pos'][0].clone()
+        self.home_body_rot = home['body_rot'][0].clone()
+        self.home_com_pos = home['com_pos'][0].clone()
+        self.home_feet_rot = home['feet_rot'][0].clone()
+        self.home_feet_yaw = home['feet_yaw'][0].clone()
+        self.home_center_xy = home['feet_pos'][0, :, :2].mean(dim=0)
+
+    def _tensor(self, values):
+        return torch.as_tensor(
+            values, device=self.device, dtype=self.dtype
+        )
+
+    @staticmethod
+    def rotation_z(yaw):
+        c = torch.cos(yaw)
+        s = torch.sin(yaw)
+        zero = torch.zeros_like(yaw)
+        one = torch.ones_like(yaw)
+
+        return torch.stack([
+             c, -s, zero,
+             s,  c, zero,
+             zero, zero, one,
+        ], dim=-1).reshape(*yaw.shape, 3, 3)
+
+    def compute(self, com_xy_ref, center_xy_ref, yaw_ref,
+                feet_pos_ref, feet_yaw_ref,
+                body_position_correction=None):
+        """Construct body and foot references for Weighted QP-IK.
+
+        All inputs correspond to the next control tick k+1.
+        com_xy_ref:  [N, 2]
+        center_xy_ref: [N, 2], command-based nominal feet center
+        yaw_ref: [N]
+        feet_pos_ref: [N, 2, 3]
+        feet_yaw_ref: [N, 2]
+        body_position_correction: optional [N, 3], in nominal body frame
+        """
+        com_xy = self._tensor(com_xy_ref)
+        center_xy = self._tensor(center_xy_ref)
+        yaw = self._tensor(yaw_ref)
+        feet_pos = self._tensor(feet_pos_ref)
+        feet_yaw = self._tensor(feet_yaw_ref)
+
+        N = com_xy.shape[0]
+        if com_xy.shape != (N, 2) or center_xy.shape != (N, 2):
+            raise ValueError('Invalid CoM or nominal center shape')
+        if yaw.shape != (N,):
+            raise ValueError('Invalid body yaw shape')
+        if feet_pos.shape != (N, 2, 3) or feet_yaw.shape != (N, 2):
+            raise ValueError('Invalid foot reference shapes')
+
+        # 1. Body position derived from the predicted CoM displacement.
+        p_before = self.home_body_pos[:2] + (
+            com_xy - self.home_com_pos[:2]
+        )
+
+        # 2. Nominal body position derived from commanded motion.
+        p_nominal = self.home_body_pos[:2] + (
+            center_xy - self.home_center_xy
+        )
+
+        # 3. Reduce only the lateral deviation in the nominal body frame.
+        y_axis = torch.stack([
+            -torch.sin(yaw), torch.cos(yaw)
+        ], dim=-1)
+
+        deviation = p_before - p_nominal
+        lateral_deviation = (deviation * y_axis).sum(dim=-1, keepdim=True)
+
+        p_xy_ref = p_before - (
+            (1.0 - self.cfg.body_lateral_scale)
+            * lateral_deviation * y_axis
+        )
+
+        # 4. Keep the baseline body height equal to home.
+        z_ref = self.home_body_pos[2].expand(N, 1)
+        body_pos_ref = torch.cat([p_xy_ref, z_ref], dim=-1)
+
+        # 5. Body orientation follows the nominal heading.
+        R_yaw = self.rotation_z(yaw)
+        body_rot_ref = R_yaw @ self.home_body_rot
+
+        # Optional body position correction for future RL experiments.
+        # Zero correction reproduces the model-based baseline.
+        if body_position_correction is not None:
+            delta = self._tensor(body_position_correction)
+            if delta.shape != (N, 3):
+                raise ValueError('Invalid body correction shape')
+            body_pos_ref = body_pos_ref + (
+                R_yaw @ delta[..., None]
+            ).squeeze(-1)
+
+        # 6. Foot orientation: preserve the home foot orientation,
+        # while changing the heading according to the swing trajectory.
+        delta_yaw = feet_yaw - self.home_feet_yaw
+        feet_rot_ref = (
+            self.rotation_z(delta_yaw) @ self.home_feet_rot
+        )
+
+        return {
+            'body_pos_ref': body_pos_ref,
+            'body_rot_ref': body_rot_ref,
+            'feet_pos_ref': feet_pos.clone(),
+            'feet_rot_ref': feet_rot_ref,
+        }
