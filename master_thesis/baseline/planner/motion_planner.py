@@ -7,6 +7,7 @@ from .contact_scheduler import ContactScheduler
 from .footstep_planner import FootstepPlanner
 from .swing_trajectory import SwingTrajectory
 from .zmp_generator import ZMPGenerator
+from .preview import predict_preview
 
 
 class MotionPlanner:
@@ -201,9 +202,9 @@ class MotionPlanner:
         )
 
         # 5. Future references for LIPM-MPC.
-        preview = self._preview(
-            prediction_ticks, max_step_ticks, velocity_preview,
-            target, stop_requested, stopped_preview, phase, feet
+        preview = predict_preview(
+            self, prediction_ticks, velocity_preview,
+            stop_requested, stopped_preview, phase
         )
 
         self.next_center_xy = preview['center_xy_preview'][:, 1].clone()
