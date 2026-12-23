@@ -42,7 +42,8 @@ class PoseReference:
 
     def compute(self, com_xy_ref, center_xy_ref, yaw_ref,
                 feet_pos_ref, feet_yaw_ref,
-                body_position_correction=None):
+                body_position_correction=None,
+                frame_yaw_world=None):
         """Construct body and foot references for Weighted QP-IK.
 
         All inputs correspond to the next control tick k+1.
@@ -52,6 +53,7 @@ class PoseReference:
         feet_pos_ref: [N, 2, 3]
         feet_yaw_ref: [N, 2]
         body_position_correction: optional [N, 3], in nominal body frame
+        frame_yaw_world: optional [N], current planning frame yaw in world
         """
         com_xy = self._tensor(com_xy_ref)
         center_xy = self._tensor(center_xy_ref)
@@ -68,14 +70,33 @@ class PoseReference:
             raise ValueError('Invalid foot reference shapes')
 
         # 1. Body position derived from the predicted CoM displacement.
-        p_before = self.home_body_pos[:2] + (
-            com_xy - self.home_com_pos[:2]
-        )
-
         # 2. Nominal body position derived from commanded motion.
-        p_nominal = self.home_body_pos[:2] + (
-            center_xy - self.home_center_xy
-        )
+        if frame_yaw_world is None:
+            # Keep the original fixed-world calculation unchanged.
+            p_before = self.home_body_pos[:2] + (
+                com_xy - self.home_com_pos[:2]
+            )
+            p_nominal = self.home_body_pos[:2] + (
+                center_xy - self.home_center_xy
+            )
+        else:
+            frame_yaw = self._tensor(frame_yaw_world)
+            if frame_yaw.shape != (N,):
+                raise ValueError('Invalid planning frame yaw shape')
+
+            # The two constant home offsets are defined in original world.
+            # Express these displacement vectors in the current frame.
+            R_local_world = self.rotation_z(-frame_yaw)[:, :2, :2]
+
+            body_com_offset = (
+                self.home_body_pos[:2] - self.home_com_pos[:2]
+            )
+            body_center_offset = (
+                self.home_body_pos[:2] - self.home_center_xy
+            )
+
+            p_before = com_xy + R_local_world @ body_com_offset
+            p_nominal = center_xy + R_local_world @ body_center_offset
 
         # 3. Reduce only the lateral deviation in the nominal body frame.
         y_axis = torch.stack([
