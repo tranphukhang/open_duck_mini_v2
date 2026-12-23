@@ -13,13 +13,11 @@ from .qp_ik.weighted_qp_ik import WeightedQPIK
 class BaselineController:
     """Model-based walking controller, independent of physics stepping."""
 
-    def __init__(self, cfg: BaselineConfig, model, num_envs: int = 1,
-                 rebase_each_step: bool = False):
+    def __init__(self, cfg: BaselineConfig, model, num_envs: int = 1):
         self.cfg = cfg
         self.num_envs = num_envs
         self.device = torch.device(cfg.device)
         self.dtype = cfg.dtype
-        self.rebase_each_step = rebase_each_step
         self.frame = ReferenceFrame(cfg, num_envs)
 
         # Read the robot model and its actual home configuration.
@@ -137,8 +135,7 @@ class BaselineController:
             plan['feet_pos_ref'],
             plan['feet_yaw_ref'],
             body_position_correction=body_position_correction,
-            frame_yaw_world=(frame_yaw_world
-                             if self.rebase_each_step else None)
+            frame_yaw_world=frame_yaw_world
         )
 
         # 5. Solve Weighted QP-IK using the contact phase at tick k.
@@ -154,11 +151,9 @@ class BaselineController:
         # The event is true only when a step has just been completed.
         step_finished = self.planner.scheduler.current()['step_finished']
 
-        # 7. Optional A/B verification of step-boundary coordinate reset.
+        # 7. Change the nominal frame automatically at step boundaries.
         # The physical servo commands and MuJoCo data remain unchanged.
-        frame_rebased = step_finished & self.rebase_each_step
-        if self.rebase_each_step:
-            self._rebase_completed_steps(step_finished)
+        self._rebase_completed_steps(step_finished)
 
         return {
             'tick': current_tick,
@@ -167,7 +162,6 @@ class BaselineController:
             'q_nom': ik_out['q_next'],
             'success': ik_out['success'],
             'step_finished': step_finished,
-            'frame_rebased': frame_rebased,
 
             # Frame of the returned references and nominal q(k+1).
             'frame_origin_world': frame_origin_world,
