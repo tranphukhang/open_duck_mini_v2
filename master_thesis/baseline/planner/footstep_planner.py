@@ -1,6 +1,7 @@
 import torch
 
 from ..config import BaselineConfig
+from ..reference_frame import FrameTransform
 from .contact_scheduler import ContactScheduler
 
 
@@ -72,6 +73,40 @@ class FootstepPlanner:
         self.p_land_ref[ids] = 0.0
         self.yaw_land_nom[ids] = 0.0
         self.yaw_land_ref[ids] = 0.0
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Express committed landing targets in the new planning frame."""
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        valid = self.valid[ids]
+
+        # Transform only committed landing poses.
+        # Invalid targets remain unchanged in STAND.
+        for name in ('p_land_nom', 'p_land_ref'):
+            values = getattr(self, name)
+            old = values[ids]
+            values[ids] = torch.where(
+                valid[:, None], change.points_to_new(old), old
+            )
+
+        for name in ('yaw_land_nom', 'yaw_land_ref'):
+            values = getattr(self, name)
+            old = values[ids]
+            values[ids] = torch.where(
+                valid, change.yaw_to_new(old), old
+            )
+
+        # home_center_xy and home_offsets_xy are initial templates.
+        # The nominal landing computation still uses the current center
+        # and yaw supplied by MotionPlanner.
 
     def integrate_command(self, center_xy, yaw, velocity_preview, ticks):
         """Predict the nominal center and heading over ticks.
