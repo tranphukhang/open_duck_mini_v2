@@ -1,4 +1,8 @@
 from collections import deque
+from importlib.metadata import distribution, PackageNotFoundError
+from pathlib import Path
+
+import bam
 
 import mujoco
 import numpy as np
@@ -15,9 +19,36 @@ class ActuatorInterface:
     """CPU MuJoCo/BAM interface for one V7 robot."""
 
     ANKLE_NAMES = ('L_ankle', 'R_ankle')
+    BAM_REQUIRED_VERSION = '1.2.0'
+
+    @classmethod
+    def _validate_bam_version(cls):
+        """Reject an incompatible or shadowed BAM installation."""
+        try:
+            dist = distribution('better-actuator-models')
+        except PackageNotFoundError as exc:
+            raise RuntimeError('BAM is not installed') from exc
+
+        actual_path = Path(bam.__file__).resolve()
+        expected_path = Path(
+            dist.locate_file('bam/__init__.py')
+        ).resolve()
+
+        if dist.version != cls.BAM_REQUIRED_VERSION:
+            raise RuntimeError(
+                f'Expected BAM {cls.BAM_REQUIRED_VERSION}, '
+                f'found {dist.version}. Imported from: {actual_path}'
+            )
+
+        if expected_path.is_file() and actual_path != expected_path:
+            raise RuntimeError(
+                f'Incorrect BAM import path: {actual_path}. '
+                f'Expected: {expected_path}'
+            )
 
     def __init__(self, cfg: BaselineConfig, model: mujoco.MjModel,
                  data: mujoco.MjData):
+        self._validate_bam_version()
         self.cfg = cfg
         self.model = model
         self.data = data
