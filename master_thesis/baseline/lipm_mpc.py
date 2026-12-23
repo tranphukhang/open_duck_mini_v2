@@ -1,6 +1,7 @@
 import torch
 
 from .config import BaselineConfig
+from .reference_frame import FrameTransform
 
 
 class LIPMMPC:
@@ -141,6 +142,29 @@ class LIPMMPC:
             self.x[ids, :, 0] = p
 
         self.x_next[ids] = self.x[ids]
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Change the coordinate frame of the nominal LIPM state."""
+        if self._ready:
+            raise RuntimeError('Call advance() before rebase()')
+
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        # Position: translation + rotation.
+        # Velocity and acceleration: rotation only.
+        self.x[ids] = change.lipm_state_to_new(self.x[ids])
+        self.x_next[ids] = change.lipm_state_to_new(self.x_next[ids])
+
+        # initial_state remains an original-world reset template.
+        # The LIPM matrices and optimal-control gain are unchanged.
 
     def current(self):
         """Current nominal CoM state [N_env, 2, 3]."""
