@@ -185,7 +185,7 @@ class WeightedQPIK:
         return {
             'q_next': self.q_next.clone(),
             'joint_pos_ref': self.q_next[:, 7:].clone(),
-            'generalized_velocity': velocity,
+            'generalized_velocity': velocity.clone(),
             'success': good,
             'equality_residual': result['equality_residual'],
             'bound_residual': result['bound_residual'],
