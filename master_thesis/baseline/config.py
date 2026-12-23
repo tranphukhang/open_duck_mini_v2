@@ -61,6 +61,14 @@ class BaselineConfig:
     closing_steps: int = 1
     zmp_stop_blend_ticks: int = 10
 
+    # BAM actuator model
+    bam_motor_name: str = 'feetech_sts3215_7_4V'
+    bam_model_name: str = 'm5'
+    bam_voltage: float = 7.4             # [V]
+    bam_kp_main: float = 32.0            # Firmware gain: hip/knee
+    bam_kp_ankle: float = 16.0           # Firmware gain: ankle
+    actuator_command_delay: float = 0.005  # [s]
+
     def __post_init__(self):
         if self.control_hz <= 0 or self.physics_hz <= 0:
             raise ValueError("Invalid frequency")
