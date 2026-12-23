@@ -1,0 +1,224 @@
+# Run controller tests and full-loop benchmark:
+# python -m master_thesis.baseline.tests.test_controller
+#
+# Run tests without benchmark:
+# python -m master_thesis.baseline.tests.test_controller --no-benchmark
+#
+# Run on GPU:
+# python -m master_thesis.baseline.tests.test_controller --device cuda:0
+
+import argparse
+import time
+from pathlib import Path
+
+import mujoco
+import numpy as np
+import torch
+
+from ..config import BaselineConfig
+from ..controller import BaselineController
+from ..planner.contact_scheduler import ContactScheduler
+
+
+ROOT = Path(__file__).resolve().parents[3]
+XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+GAITS = (
+    'forward', 'backward', 'side-left',
+    'side-right', 'yaw-left', 'yaw-right'
+)
+
+
+def tensor(cfg, values):
+    return torch.tensor(values, device=cfg.device, dtype=cfg.dtype)
+
+
+def check(actual, expected):
+    torch.testing.assert_close(actual, expected, atol=1e-10, rtol=1e-10)
+
+
+def gait_targets(cfg):
+    return tensor(cfg, [
+        [ 0.04,  0.00,  0.00],
+        [-0.04,  0.00,  0.00],
+        [ 0.00,  0.04,  0.00],
+        [ 0.00, -0.04,  0.00],
+        [ 0.00,  0.00,  0.60],
+        [ 0.00,  0.00, -0.60],
+    ])
+
+
+def test_six_gaits_and_stop(cfg, model):
+    N = 6
+    controller = BaselineController(cfg, model, N)
+    targets = gait_targets(cfg)
+    zero = torch.zeros_like(targets)
+    S = cfg.default_step_ticks
+    stop_tick = 8*S + 3
+    total_ticks = stop_tick + cfg.ramp_ticks + 4*S + cfg.lipm_prediction_steps
+
+    closing_seen = torch.zeros(N, dtype=torch.bool, device=cfg.device)
+    step_count = torch.zeros(N, dtype=torch.long, device=cfg.device)
+    max_eq = 0.0
+    max_bound = 0.0
+
+    for k in range(total_ticks):
+        out = controller.step(targets if k < stop_tick else zero)
+        assert bool(out['success'].all()), f'QP-IK failed at tick {k}'
+        assert out['q_nom'].shape == (N, 17)
+        assert out['joint_pos_ref'].shape == (N, 10)
+        assert bool(torch.isfinite(out['q_nom']).all())
+
+        check(out['joint_pos_ref'], out['q_nom'][:, 7:])
+        check(controller.ik.current(), out['q_nom'])
+        check(controller.mpc.current(), out['mpc']['state_next'])
+        assert bool((out['tick'] == k).all())
+        assert bool((controller.tick == k + 1).all())
+
+        closing_seen |= out['planner']['phase']['closing_step']
+        step_count += out['step_finished'].to(torch.long)
+        max_eq = max(max_eq, float(out['ik']['equality_residual'].max()))
+        max_bound = max(max_bound, float(out['ik']['bound_residual'].max()))
+
+    final_phase = controller.planner.scheduler.current()
+    assert bool((final_phase['mode'] == ContactScheduler.STAND).all())
+    assert bool(final_phase['contact'].all())
+    assert bool(closing_seen.all())
+    assert max_eq <= cfg.qp_constraint_tol
+    assert max_bound <= cfg.qp_constraint_tol
+
+    print(f'PASS: {N*total_ticks} control ticks across six gaits and stop')
+    print(f'  Completed steps: {step_count.tolist()}')
+    print(f'  Max equality residual: {max_eq:.3e}')
+    print(f'  Max joint-bound error: {max_bound:.3e}')
+
+
+def test_step_finished(cfg, model):
+    controller = BaselineController(cfg, model, 3)
+    targets = tensor(cfg, [[0.04, 0.0, 0.0]] * 3)
+    durations = torch.tensor([9, 10, 11], device=cfg.device, dtype=torch.long)
+
+    for k in range(33):
+        out = controller.step(targets, proposed_step_ticks=durations)
+        assert bool(out['success'].all())
+
+        expected = (k + 1) % durations == 0
+        check(out['step_finished'], expected)
+        check(out['planner']['phase']['step_ticks'], durations)
+        check(out['planner']['phase']['local_tick'], k % durations)
+
+    print('PASS: exact step-finished events for 9/10/11 ticks')
+
+
+def test_partial_reset(cfg, model):
+    controller = BaselineController(cfg, model, 2)
+    targets = tensor(cfg, [[0.04, 0.0, 0.0], [0.0, 0.0, 0.60]])
+
+    for _ in range(6):
+        out = controller.step(targets)
+        assert bool(out['success'].all())
+
+    q_before = controller.ik.current()
+    x_before = controller.mpc.current()
+    center_before = controller.planner.center_xy.clone()
+    yaw_before = controller.planner.yaw.clone()
+    v_before = controller.command.current()
+    tick_before = controller.tick.clone()
+
+    controller.reset(env_ids=[0])
+
+    # Environment 0 returns to home while environment 1 remains unchanged.
+    check(controller.ik.current()[0], controller.kinematics.q_home)
+    check(controller.mpc.current()[0], controller.mpc.initial_state[0])
+    check(controller.planner.center_xy[0], controller.planner.footstep.home_center_xy[0])
+    check(controller.planner.yaw[0], tensor(cfg, 0.0))
+    check(controller.command.current()[0], tensor(cfg, [0.0, 0.0, 0.0]))
+    assert int(controller.tick[0]) == 0
+
+    check(controller.ik.current()[1], q_before[1])
+    check(controller.mpc.current()[1], x_before[1])
+    check(controller.planner.center_xy[1], center_before[1])
+    check(controller.planner.yaw[1], yaw_before[1])
+    check(controller.command.current()[1], v_before[1])
+    check(controller.tick[1], tick_before[1])
+    print('PASS: independent controller reset')
+
+
+def sync(cfg):
+    if torch.device(cfg.device).type == 'cuda':
+        torch.cuda.synchronize(cfg.device)
+
+
+def benchmark(cfg, model, num_envs, iterations=50):
+    controller = BaselineController(cfg, model, num_envs)
+    ids = torch.arange(num_envs, device=cfg.device) % 6
+    targets = gait_targets(cfg)[ids]
+
+    # Optional CPU timing of each major module for bottleneck diagnosis.
+    profile = torch.device(cfg.device).type == 'cpu'
+    timings_by_module = {}
+
+    def instrument(obj, method, label):
+        original = getattr(obj, method)
+        samples = []
+        timings_by_module[label] = samples
+
+        def timed(*args, **kwargs):
+            t = time.perf_counter()
+            result = original(*args, **kwargs)
+            samples.append((time.perf_counter() - t) * 1000)
+            return result
+        setattr(obj, method, timed)
+
+    # Warm up the control modules.
+    for _ in range(10):
+        out = controller.step(targets)
+        assert bool(out['success'].all())
+
+    if profile:
+        instrument(controller.planner, 'update', 'Planner')
+        instrument(controller.mpc, 'update', 'LIPM-MPC')
+        instrument(controller.pose_reference, 'compute', 'Pose reference')
+        instrument(controller.ik, 'update', 'Weighted QP-IK')
+
+    samples = []
+    for _ in range(iterations):
+        sync(cfg)
+        start = time.perf_counter()
+        out = controller.step(targets)
+        sync(cfg)
+        samples.append((time.perf_counter() - start) * 1000)
+        assert bool(out['success'].all())
+
+    print(f'BENCHMARK full controller, {num_envs} envs:')
+    print(f'  Mean : {np.mean(samples):.4f} ms per batch/tick')
+    print(f'  P95  : {np.percentile(samples, 95):.4f} ms')
+    print(f'  P99  : {np.percentile(samples, 99):.4f} ms')
+    if profile:
+        print('  Approximate module mean times:')
+        for name, values in timings_by_module.items():
+            print(f'    {name:17s}: {np.mean(values):.4f} ms')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--no-benchmark', action='store_true')
+    parser.add_argument('--benchmark-ticks', type=int, default=50)
+    parser.add_argument('--device', default='cpu')
+    args = parser.parse_args()
+
+    cfg = BaselineConfig(device=args.device)
+    model = mujoco.MjModel.from_xml_path(str(XML))
+
+    test_six_gaits_and_stop(cfg, model)
+    test_step_finished(cfg, model)
+    test_partial_reset(cfg, model)
+    print('ALL CONTROLLER TESTS PASSED')
+
+    if not args.no_benchmark:
+        print(f'Device: {cfg.device}; Torch CPU threads: {torch.get_num_threads()}')
+        benchmark(cfg, model, 1, args.benchmark_ticks)
+        benchmark(cfg, model, 512, args.benchmark_ticks)
+
+
+if __name__ == '__main__':
+    main()
