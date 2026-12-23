@@ -215,7 +215,7 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
                 physics_step(cfg, model, data, actuator)
 
                 vref = controller.command.current()[0].cpu().numpy()
-                yaw = float(controller.planner.yaw[0])
+                yaw = float(controller.world_yaw()[0])
                 tilt = record(vref, yaw, elapsed_ms)
 
                 if not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
