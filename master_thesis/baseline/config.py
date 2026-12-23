@@ -23,6 +23,16 @@ class BaselineConfig:
     # ZMP reference offset from L6_new/R6_new along local foot Y [m]
     zmp_lateral_offset: float = 0.00175
 
+    # LIPM-MPC parameters
+    gravity: float = 9.81                 # [m/s^2]
+    lipm_com_height: float = 0.18         # [m]
+    lipm_prediction_steps: int = 30      # N
+
+    # LIPM-MPC cost weights
+    lipm_zmp_weight: float = 1.0
+    lipm_velocity_weight: float = 0.16
+    lipm_jerk_weight: float = 4.5e-7
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
