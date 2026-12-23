@@ -1,3 +1,6 @@
+# Windows PowerShell: use the verified BAM 1.2.0 overlay if needed:
+# $env:PYTHONPATH = "$PWD\.bam12_deps;$env:PYTHONPATH"
+#
 # Run one gait with MuJoCo viewer:
 # python -m master_thesis.baseline.run --gait forward
 #
@@ -119,12 +122,26 @@ def measure(model, data, measurement_data, base_id, jac_com,
 def run_gait(cfg, gait, speed, duration, stop_time, headless):
     model = mujoco.MjModel.from_xml_path(str(XML))
     data = mujoco.MjData(model)
-    mujoco.mj_resetDataKeyframe(model, data, model.key('home').id)
-    mujoco.mj_forward(model, data)
 
     controller = BaselineController(cfg, model, num_envs=1)
     actuator = ActuatorInterface(cfg, model, data)
+
+    # Restore the home state after BAM has initialized the model.
+    home_id = model.key('home').id
+    mujoco.mj_resetDataKeyframe(model, data, home_id)
+    mujoco.mj_forward(model, data)
+
     actuator.reset()
+    mujoco.mj_forward(model, data)
+
+    # Ensure the initial physical configuration matches the home keyframe.
+    if not np.allclose(data.qpos, model.key_qpos[home_id],
+                       atol=1e-12, rtol=0.0):
+        raise RuntimeError('Incorrect initial home configuration')
+
+    if not np.allclose(data.qvel, model.key_qvel[home_id],
+                       atol=1e-12, rtol=0.0):
+        raise RuntimeError('Incorrect initial home velocity')
 
     # Separate measurement data keeps diagnostics outside the control loop.
     measurement_data = mujoco.MjData(model)
