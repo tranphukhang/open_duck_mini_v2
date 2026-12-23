@@ -20,6 +20,9 @@ class BaselineConfig:
     first_swing_height: float = 0.012
     swing_height: float = 0.0075
 
+    # ZMP reference offset from L6_new/R6_new along local foot Y [m]
+    zmp_lateral_offset: float = 0.00175
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
