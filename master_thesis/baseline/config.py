@@ -1,0 +1,65 @@
+from dataclasses import dataclass
+import torch
+
+
+@dataclass(frozen=True)
+class BaselineConfig:
+    # Torch
+    device: str = "cpu"
+    dtype: torch.dtype = torch.float64
+
+    # Frequencies [Hz]
+    control_hz: int = 50
+    physics_hz: int = 2000
+
+    # Default gait timing [ticks]
+    default_step_ticks: int = 10
+    default_dsp_ticks: int = 2
+
+    # Initial standing and command ramp [ticks]
+    stand_ticks: int = 20
+    ramp_ticks: int = 20
+
+    # Stopping
+    closing_steps: int = 1
+    zmp_stop_blend_ticks: int = 10
+
+    def __post_init__(self):
+        if self.control_hz <= 0 or self.physics_hz <= 0:
+            raise ValueError("Invalid frequency")
+        if self.physics_hz % self.control_hz != 0:
+            raise ValueError("Invalid physics/control ratio")
+        if not 0 < self.default_dsp_ticks < self.default_step_ticks:
+            raise ValueError("Invalid gait timing")
+        if self.stand_ticks < 0 or self.ramp_ticks < 0:
+            raise ValueError("Invalid startup timing")
+        if self.closing_steps < 0 or self.zmp_stop_blend_ticks <= 0:
+            raise ValueError("Invalid stopping timing")
+
+    @property
+    def control_dt(self) -> float:
+        return 1.0 / self.control_hz
+
+    @property
+    def physics_dt(self) -> float:
+        return 1.0 / self.physics_hz
+
+    @property
+    def physics_substeps(self) -> int:
+        return self.physics_hz // self.control_hz
+
+    @property
+    def default_ssp_ticks(self) -> int:
+        return self.default_step_ticks - self.default_dsp_ticks
+
+    @property
+    def default_step_time(self) -> float:
+        return self.default_step_ticks * self.control_dt
+
+    @property
+    def default_dsp_time(self) -> float:
+        return self.default_dsp_ticks * self.control_dt
+
+    @property
+    def default_ssp_time(self) -> float:
+        return self.default_ssp_ticks * self.control_dt
