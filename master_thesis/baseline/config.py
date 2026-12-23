@@ -40,6 +40,19 @@ class BaselineConfig:
     qp_max_iterations: int = 32
     qp_constraint_tol: float = 1e-6
 
+    # Weighted QP-IK task weights
+    ik_body_position_weights: tuple = (0.5, 0.5, 1.0)
+    ik_body_orientation_weights: tuple = (0.012, 0.012, 0.015)
+    ik_swing_position_weights: tuple = (0.5, 0.5, 0.5)
+    ik_swing_orientation_weights: tuple = (0.001, 0.01, 0.01)
+    ik_velocity_smooth_weight: float = 1e-5
+
+    # Joint velocity limit [rad/s]
+    ik_max_joint_speed: float = 5.0
+
+    # Contact-line center offset from L6_new/R6_new along local foot Y [m]
+    contact_line_lateral_offset: float = 0.00175
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
