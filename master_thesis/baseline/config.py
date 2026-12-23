@@ -16,6 +16,10 @@ class BaselineConfig:
     default_step_ticks: int = 10
     default_dsp_ticks: int = 2
 
+    # Swing foot clearance [m]
+    first_swing_height: float = 0.012
+    swing_height: float = 0.0075
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
