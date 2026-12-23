@@ -1,6 +1,7 @@
 import torch
 
 from ..config import BaselineConfig
+from ..reference_frame import FrameTransform
 from .contact_scheduler import ContactScheduler
 
 
@@ -77,6 +78,42 @@ class SwingTrajectory:
         self.swing[ids] = -1
         self.last_step[ids] = -1
         self.valid[ids] = False
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Express committed feet and swing endpoints in the new frame."""
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        # Both feet always have a committed position and heading.
+        self.feet_pos[ids] = change.points_to_new(self.feet_pos[ids])
+        self.feet_yaw[ids] = change.yaw_to_new(self.feet_yaw[ids])
+
+        # A latched swing has two valid endpoints.
+        valid = self.valid[ids]
+
+        for name in ('start_pos', 'land_pos'):
+            values = getattr(self, name)
+            old = values[ids]
+            values[ids] = torch.where(
+                valid[:, None], change.points_to_new(old), old
+            )
+
+        for name in ('start_yaw', 'land_yaw'):
+            values = getattr(self, name)
+            old = values[ids]
+            values[ids] = torch.where(
+                valid, change.yaw_to_new(old), old
+            )
+
+        # Height, timing and swing identity are unchanged.
+        # home_feet and home_yaw remain original reset templates.
 
     def update(self, phase, landing, height_correction=None):
         """Commit the completed landing and latch the next swing."""
