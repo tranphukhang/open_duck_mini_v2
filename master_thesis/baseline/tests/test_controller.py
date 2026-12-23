@@ -17,6 +17,8 @@ import torch
 
 from ..config import BaselineConfig
 from ..controller import BaselineController
+from ..reference_frame import FrameTransform
+from ..rotation_utils import quat_to_matrix
 from ..planner.contact_scheduler import ContactScheduler
 
 
@@ -69,8 +71,36 @@ def test_six_gaits_and_stop(cfg, model):
         assert bool(torch.isfinite(out['q_nom']).all())
 
         check(out['joint_pos_ref'], out['q_nom'][:, 7:])
-        check(controller.ik.current(), out['q_nom'])
-        check(controller.mpc.current(), out['mpc']['state_next'])
+        # Returned references and committed states can be expressed
+        # in different frames immediately after a completed step.
+        old_frame = FrameTransform(
+            out['frame_origin_world'], out['frame_yaw_world']
+        )
+        new_frame = controller.frame.world_transform()
+
+        q_out_world = old_frame.configuration_to_old(out['q_nom'])
+        q_current_world = new_frame.configuration_to_old(
+            controller.ik.current()
+        )
+        check(q_current_world[:, :3], q_out_world[:, :3])
+        check(quat_to_matrix(q_current_world[:, 3:7]),
+              quat_to_matrix(q_out_world[:, 3:7]))
+        check(q_current_world[:, 7:], q_out_world[:, 7:])
+
+        check(new_frame.lipm_state_to_old(controller.mpc.current()),
+              old_frame.lipm_state_to_old(out['mpc']['state_next']))
+
+        check(new_frame.points_to_old(controller.planner.center_xy),
+              old_frame.points_to_old(out['planner']['center_xy_ref']))
+        check(controller.world_yaw(),
+              old_frame.yaw_to_old(out['planner']['yaw_ref']))
+
+        finished = out['step_finished']
+        if bool(finished.any()):
+            check(controller.planner.center_xy[finished],
+                  torch.zeros_like(controller.planner.center_xy[finished]))
+            check(controller.planner.yaw[finished],
+                  torch.zeros_like(controller.planner.yaw[finished]))
         assert bool((out['tick'] == k).all())
         assert bool((controller.tick == k + 1).all())
 
@@ -105,15 +135,21 @@ def test_step_finished(cfg, model):
         check(out['step_finished'], expected)
         check(out['planner']['phase']['step_ticks'], durations)
         check(out['planner']['phase']['local_tick'], k % durations)
+        if bool(expected.any()):
+            check(controller.planner.center_xy[expected],
+                  torch.zeros_like(controller.planner.center_xy[expected]))
+            check(controller.planner.yaw[expected],
+                  torch.zeros_like(controller.planner.yaw[expected]))
 
-    print('PASS: exact step-finished events for 9/10/11 ticks')
+    print('PASS: frame resets exactly at step boundaries for 9/10/11 ticks')
 
 
 def test_partial_reset(cfg, model):
     controller = BaselineController(cfg, model, 2)
     targets = tensor(cfg, [[0.04, 0.0, 0.0], [0.0, 0.0, 0.60]])
 
-    for _ in range(6):
+    # Ensure both environments have already changed their frames.
+    for _ in range(17):
         out = controller.step(targets)
         assert bool(out['success'].all())
 
@@ -123,6 +159,8 @@ def test_partial_reset(cfg, model):
     yaw_before = controller.planner.yaw.clone()
     v_before = controller.command.current()
     tick_before = controller.tick.clone()
+    origin_before = controller.frame.origin_world.clone()
+    frame_yaw_before = controller.frame.yaw_world.clone()
 
     controller.reset(env_ids=[0])
 
@@ -133,6 +171,8 @@ def test_partial_reset(cfg, model):
     check(controller.planner.yaw[0], tensor(cfg, 0.0))
     check(controller.command.current()[0], tensor(cfg, [0.0, 0.0, 0.0]))
     assert int(controller.tick[0]) == 0
+    check(controller.frame.origin_world[0], tensor(cfg, [0.0, 0.0]))
+    check(controller.frame.yaw_world[0], tensor(cfg, 0.0))
 
     check(controller.ik.current()[1], q_before[1])
     check(controller.mpc.current()[1], x_before[1])
@@ -140,6 +180,8 @@ def test_partial_reset(cfg, model):
     check(controller.planner.yaw[1], yaw_before[1])
     check(controller.command.current()[1], v_before[1])
     check(controller.tick[1], tick_before[1])
+    check(controller.frame.origin_world[1], origin_before[1])
+    check(controller.frame.yaw_world[1], frame_yaw_before[1])
     print('PASS: independent controller reset')
 
 
@@ -179,6 +221,7 @@ def benchmark(cfg, model, num_envs, iterations=50):
         instrument(controller.mpc, 'update', 'LIPM-MPC')
         instrument(controller.pose_reference, 'compute', 'Pose reference')
         instrument(controller.ik, 'update', 'Weighted QP-IK')
+        instrument(controller, '_rebase_completed_steps', 'Frame rebase')
 
     samples = []
     for _ in range(iterations):
