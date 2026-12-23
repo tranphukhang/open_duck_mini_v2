@@ -1,6 +1,7 @@
 import torch
 
 from .config import BaselineConfig
+from .reference_frame import ReferenceFrame
 from .kinematics import RobotKinematics
 from .velocity_command import VelocityCommand
 from .planner.motion_planner import MotionPlanner
@@ -12,11 +13,14 @@ from .qp_ik.weighted_qp_ik import WeightedQPIK
 class BaselineController:
     """Model-based walking controller, independent of physics stepping."""
 
-    def __init__(self, cfg: BaselineConfig, model, num_envs: int = 1):
+    def __init__(self, cfg: BaselineConfig, model, num_envs: int = 1,
+                 rebase_each_step: bool = False):
         self.cfg = cfg
         self.num_envs = num_envs
         self.device = torch.device(cfg.device)
         self.dtype = cfg.dtype
+        self.rebase_each_step = rebase_each_step
+        self.frame = ReferenceFrame(cfg, num_envs)
 
         # Read the robot model and its actual home configuration.
         self.kinematics = RobotKinematics(cfg, model)
@@ -51,6 +55,7 @@ class BaselineController:
                 env_ids, device=self.device, dtype=torch.long
             ).reshape(-1)
 
+        self.frame.reset(ids)
         self.command.reset(ids)
         self.planner.reset(ids)
         self.mpc.reset(ids)
@@ -63,6 +68,28 @@ class BaselineController:
             self.num_envs, -1
         ).clone()
 
+    def world_yaw(self):
+        """Nominal body heading in the original world frame."""
+        return self.frame.yaw_world + self.planner.yaw
+
+    def _rebase_completed_steps(self, step_finished):
+        """Change the nominal frame for environments finishing a step."""
+        ids = torch.nonzero(step_finished, as_tuple=True)[0]
+        if ids.numel() == 0:
+            return
+
+        # Define the new origin and heading from the committed planner.
+        change = self.frame.rebase(
+            self.planner.center_xy[ids],
+            self.planner.yaw[ids],
+            env_ids=ids
+        )
+
+        # Express each nominal module's state in that same new frame.
+        self.planner.rebase(change, ids)
+        self.mpc.rebase(change, ids)
+        self.ik.rebase(change, ids)
+
     @torch.no_grad()
     def step(self, target_velocity, proposed_step_ticks=None,
              landing_correction=None, height_correction=None,
@@ -72,8 +99,15 @@ class BaselineController:
         target_velocity: [N, 3] = [vx, vy, wz] in nominal body frame.
         Optional corrections are reserved for future RL experiments.
         The method does not advance MuJoCo physics.
+        All returned references use the frame at the beginning of this tick.
+        After a rebase, internal nominal states use the new frame.
         """
         current_tick = self.tick.clone()
+
+        # Snapshot the frame used to calculate this tick's references.
+        # All returned intermediate results use this same frame.
+        frame_origin_world = self.frame.origin_world.clone()
+        frame_yaw_world = self.frame.yaw_world.clone()
 
         # 1. Velocity command and ramp.
         self.command.set_target(target_velocity)
@@ -102,7 +136,9 @@ class BaselineController:
             plan['yaw_ref'],
             plan['feet_pos_ref'],
             plan['feet_yaw_ref'],
-            body_position_correction=body_position_correction
+            body_position_correction=body_position_correction,
+            frame_yaw_world=(frame_yaw_world
+                             if self.rebase_each_step else None)
         )
 
         # 5. Solve Weighted QP-IK using the contact phase at tick k.
@@ -118,6 +154,12 @@ class BaselineController:
         # The event is true only when a step has just been completed.
         step_finished = self.planner.scheduler.current()['step_finished']
 
+        # 7. Optional A/B verification of step-boundary coordinate reset.
+        # The physical servo commands and MuJoCo data remain unchanged.
+        frame_rebased = step_finished & self.rebase_each_step
+        if self.rebase_each_step:
+            self._rebase_completed_steps(step_finished)
+
         return {
             'tick': current_tick,
             'velocity_command': velocity_command,
@@ -125,6 +167,11 @@ class BaselineController:
             'q_nom': ik_out['q_next'],
             'success': ik_out['success'],
             'step_finished': step_finished,
+            'frame_rebased': frame_rebased,
+
+            # Frame of the returned references and nominal q(k+1).
+            'frame_origin_world': frame_origin_world,
+            'frame_yaw_world': frame_yaw_world,
 
             # Intermediate results for logging and future RL integration.
             'planner': plan,
