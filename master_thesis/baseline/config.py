@@ -36,6 +36,10 @@ class BaselineConfig:
     # Scale the lateral deviation from the command-based body position
     body_lateral_scale: float = 0.5
 
+    # QP solver numerical settings
+    qp_max_iterations: int = 32
+    qp_constraint_tol: float = 1e-6
+
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
     ramp_ticks: int = 20
