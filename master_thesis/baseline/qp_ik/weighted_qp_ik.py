@@ -1,6 +1,7 @@
 import torch
 
 from ..config import BaselineConfig
+from ..reference_frame import FrameTransform
 from ..kinematics import RobotKinematics
 from ..rotation_utils import (
     quat_from_rotvec,
@@ -55,6 +56,34 @@ class WeightedQPIK:
         self.prev_velocity[ids] = 0.0
         self.q_next[ids] = self.q[ids]
         self.next_velocity[ids] = 0.0
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Express nominal configuration and velocity in the new frame."""
+        if self._ready:
+            raise RuntimeError('Call advance() before rebase()')
+
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        # Only the floating-base position and orientation change.
+        self.q[ids] = change.configuration_to_new(self.q[ids])
+        self.q_next[ids] = change.configuration_to_new(self.q_next[ids])
+
+        # Only the base linear velocity is in the planning frame.
+        # Base-local angular velocity and joint velocities stay unchanged.
+        self.prev_velocity[ids] = change.generalized_velocity_to_new(
+            self.prev_velocity[ids]
+        )
+        self.next_velocity[ids] = change.generalized_velocity_to_new(
+            self.next_velocity[ids]
+        )
 
     def current(self):
         """Current nominal configuration q(k)."""
