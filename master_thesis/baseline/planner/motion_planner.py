@@ -2,6 +2,7 @@ from copy import copy
 import torch
 
 from ..config import BaselineConfig
+from ..reference_frame import FrameTransform
 from ..velocity_command import VelocityCommand
 from .contact_scheduler import ContactScheduler
 from .footstep_planner import FootstepPlanner
@@ -69,6 +70,37 @@ class MotionPlanner:
         self.yaw[ids] = 0.0
         self.next_center_xy[ids] = self.center_xy[ids]
         self.next_yaw[ids] = self.yaw[ids]
+
+    def rebase(self, change: FrameTransform, env_ids=None):
+        """Change the planning frame after committing the current tick."""
+        if self._ready:
+            raise RuntimeError('Call advance() before rebase()')
+
+        if env_ids is None:
+            ids = torch.arange(self.num_envs, device=self.device)
+        else:
+            ids = torch.as_tensor(
+                env_ids, device=self.device, dtype=torch.long
+            ).reshape(-1)
+
+        if change.num_envs != ids.numel():
+            raise ValueError('Invalid selected environment count')
+
+        # Transform the latched landing, swing and ZMP state.
+        self.footstep.rebase(change, ids)
+        self.swing.rebase(change, ids)
+        self.zmp.rebase(change, ids)
+
+        # Transform the nominal center and heading, including the
+        # already committed next values.
+        self.center_xy[ids] = change.points_to_new(self.center_xy[ids])
+        self.yaw[ids] = change.yaw_to_new(self.yaw[ids])
+        self.next_center_xy[ids] = change.points_to_new(
+            self.next_center_xy[ids]
+        )
+        self.next_yaw[ids] = change.yaw_to_new(self.next_yaw[ids])
+
+        # Contact schedule, timing and command remain unchanged.
 
     def _preview(self, prediction_ticks, max_step_ticks,
                  velocity_preview, target, stop_requested,
