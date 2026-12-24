@@ -71,32 +71,18 @@ class PoseReference:
 
         # 1. Body position derived from the predicted CoM displacement.
         # 2. Nominal body position derived from commanded motion.
-        if frame_yaw_world is None:
-            # Keep the original fixed-world calculation unchanged.
-            p_before = self.home_body_pos[:2] + (
-                com_xy - self.home_com_pos[:2]
-            )
-            p_nominal = self.home_body_pos[:2] + (
-                center_xy - self.home_center_xy
-            )
-        else:
+        if frame_yaw_world is not None:
             frame_yaw = self._tensor(frame_yaw_world)
             if frame_yaw.shape != (N,):
                 raise ValueError('Invalid planning frame yaw shape')
 
-            # The two constant home offsets are defined in original world.
-            # Express these displacement vectors in the current frame.
-            R_local_world = self.rotation_z(-frame_yaw)[:, :2, :2]
-
-            body_com_offset = (
-                self.home_body_pos[:2] - self.home_com_pos[:2]
-            )
-            body_center_offset = (
-                self.home_body_pos[:2] - self.home_center_xy
-            )
-
-            p_before = com_xy + R_local_world @ body_com_offset
-            p_nominal = center_xy + R_local_world @ body_center_offset
+        # The home offsets are fixed in the nominal BODY frame, not world.
+        # yaw is the nominal heading in the current planning frame.
+        R_local_body = self.rotation_z(yaw)[:, :2, :2]
+        body_com_offset = self.home_body_pos[:2] - self.home_com_pos[:2]
+        body_center_offset = self.home_body_pos[:2] - self.home_center_xy
+        p_before = com_xy + R_local_body @ body_com_offset
+        p_nominal = center_xy + R_local_body @ body_center_offset
 
         # 3. Reduce only the lateral deviation in the nominal body frame.
         y_axis = torch.stack([
