@@ -120,7 +120,9 @@
                             <body name="L5_ankle" pos="0.07865 0 0" euler="0 0 0" childclass="robot">
                                 <joint name="L_ankle" type="hinge" range="-90 90" axis="0 0 1" class="sts3215" />
                                 <site name="L5_ankle" pos="0 0 0" />
-                                <geom type="mesh" class="visual" mesh="L5_ankle" mass="0.08" />
+                                <inertial pos="0.02466 -0.01107 -0.00067" mass="0.07524"
+                                          fullinertia="6.744262e-5 1.874828e-5 6.060986e-5 1.588400e-6 5.674000e-8 -6.670000e-9" />
+                                <geom type="mesh" class="visual" mesh="L5_ankle" mass="0" />
                                 <geom name="left_foot_collision" type="mesh" class="collision" mesh="L5_ankle" />
                                 <site name="L6_new" pos="0.0390098 -0.012165 0.0078964" euler="0 -100 -90" />
                             </body>
@@ -156,7 +158,9 @@
                             <body name="R5_ankle" pos="0.07865 0 0" euler="0 0 0" childclass="robot">
                                 <joint name="R_ankle" type="hinge" range="-90 90" axis="0 0 1" class="sts3215" />
                                 <site name="R5_ankle" pos="0 0 0" />
-                                <geom type="mesh" class="visual" mesh="R5_ankle" mass="0.08" />
+                                <inertial pos="0.02467 0.01107 0.00061" mass="0.07524"
+                                          fullinertia="6.744262e-5 1.874828e-5 6.060986e-5 -1.588400e-6 -5.674000e-8 -6.670000e-9" />
+                                <geom type="mesh" class="visual" mesh="R5_ankle" mass="0" />
                                 <geom name="right_foot_collision" type="mesh" class="collision" mesh="R5_ankle" />
                                 <site name="R6_new" pos="0.0390324 0.012165 0.0079004" euler="0 -100 90" />
                             </body>
