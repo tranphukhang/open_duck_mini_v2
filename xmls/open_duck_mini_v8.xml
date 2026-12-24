@@ -56,12 +56,12 @@
         <mesh file="base_link.STL" inertia="convex" />
         <mesh file="L1_hip_yaw.STL" inertia="convex" />
         <mesh file="L2_hip_roll.STL" inertia="convex" />
-        <mesh file="L3_hip_pitch.STL" inertia="exact" />
+        <mesh file="L3_hip_pitch.STL" inertia="convex" />
         <mesh file="L4_knee.STL" inertia="exact" />
         <mesh file="L5_ankle.STL" inertia="convex" />
         <mesh file="R1_hip_yaw.STL" inertia="convex" />
         <mesh file="R2_hip_roll.STL" inertia="convex" />
-        <mesh file="R3_hip_pitch.STL" inertia="exact" />
+        <mesh file="R3_hip_pitch.STL" inertia="convex" />
         <mesh file="R4_knee.STL" inertia="exact" />
         <mesh file="R5_ankle.STL" inertia="convex" />
     </asset>
@@ -108,7 +108,9 @@
                     <body name="L3_hip_pitch" pos="0 0.0557 0" euler="-90 0 0" childclass="robot">
                         <joint name="L_hip_pitch" type="hinge" range="-30 70" axis="0 0 1" class="sts3215" />
                         <site name="L3_hip_pitch" pos="0 0 0" />
-                        <geom type="mesh" class="visual" mesh="L3_hip_pitch" mass="0.08" />
+                        <inertial pos="0.05775 0.00000 0.00029" mass="0.07259"
+                                  fullinertia="1.872729e-5 4.995738e-5 4.239317e-5 1.037000e-8 8.810000e-8 2.250000e-9" />
+                        <geom type="mesh" class="visual" mesh="L3_hip_pitch" mass="0" />
                         <body name="L4_knee" pos="0.07865 0 0" euler="0 0 0" childclass="robot">
                             <joint name="L_knee" type="hinge" range="-90 90" axis="0 0 1" class="sts3215" />
                             <site name="L4_knee" pos="0 0 0" />
@@ -140,7 +142,9 @@
                     <body name="R3_hip_pitch" pos="0 -0.0557 0" euler="90 0 0" childclass="robot">
                         <joint name="R_hip_pitch" type="hinge" range="-70 30" axis="0 0 1" class="sts3215" />
                         <site name="R3_hip_pitch" pos="0 0 0" />
-                        <geom type="mesh" class="visual" mesh="R3_hip_pitch" mass="0.08" />
+                        <inertial pos="0.05775 0.00000 -0.00053" mass="0.07259"
+                                  fullinertia="1.872729e-5 4.995738e-5 4.239317e-5 -1.037000e-8 -8.810000e-8 2.250000e-9" />
+                        <geom type="mesh" class="visual" mesh="R3_hip_pitch" mass="0" />
                         <body name="R4_knee" pos="0.07865 0 0" euler="0 0 0" childclass="robot">
                             <joint name="R_knee" type="hinge" range="-90 90" axis="0 0 1" class="sts3215" />
                             <site name="R4_knee" pos="0 0 0" />
