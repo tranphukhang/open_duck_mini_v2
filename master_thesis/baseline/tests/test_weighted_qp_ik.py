@@ -9,7 +9,6 @@
 
 import argparse
 import time
-from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -18,7 +17,7 @@ import torch
 from scipy.sparse import csc_matrix
 from scipy.spatial.transform import Rotation
 
-from ..config import BaselineConfig
+from ..config import BaselineConfig, DEFAULT_SCENE_XML
 from ..velocity_command import VelocityCommand
 from ..planner.contact_scheduler import ContactScheduler
 from ..planner.motion_planner import MotionPlanner
@@ -28,8 +27,7 @@ from ..pose_reference import PoseReference
 from ..qp_ik.weighted_qp_ik import WeightedQPIK
 
 
-ROOT = Path(__file__).resolve().parents[3]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 GAITS = (
     'forward', 'backward', 'side-left',
     'side-right', 'yaw-left', 'yaw-right'
@@ -85,11 +83,8 @@ def oracle_problem(cfg, model, data, kin, q, prev, pose, contact):
         pf = data.site_xpos[site_id]
 
         if contact[i]:
-            # Line-contact equality constraints at the offset foot site.
-            delta = cfg.contact_line_lateral_offset if i == 0 else -cfg.contact_line_lateral_offset
-            p_line = pf + R[:, 1] * delta
-            body_id = int(model.site_bodyid[site_id])
-            mujoco.mj_jac(model, data, jp, jr, p_line, body_id)
+            # Line-contact equality constraints at the V8 contact site.
+            mujoco.mj_jacSite(model, data, jp, jr, site_id)
             C[5*i:5*i+5] = np.vstack([jp, (R.T @ jr)[1:]])
         else:
             # Swing position in the planning frame; orientation in local foot frame.
