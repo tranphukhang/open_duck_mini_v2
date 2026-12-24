@@ -16,18 +16,16 @@
 import argparse
 import time
 from contextlib import nullcontext
-from pathlib import Path
 
 import mujoco
 import numpy as np
 
-from .config import BaselineConfig
+from .config import BaselineConfig, DEFAULT_SCENE_XML
 from .controller import BaselineController
 from .actuator_interface import ActuatorInterface
 
 
-ROOT = Path(__file__).resolve().parents[2]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 
 GAITS = {
     'forward':    (0,  1),
@@ -275,7 +273,7 @@ def plot_gait(h):
         return
     fig, axes = plt.subplots(
         3, 2, figsize=(14, 9), sharex=True,
-        num=f'V7 MuJoCo - {h["gait"]}', layout='constrained'
+        num=f'V8 MuJoCo - {h["gait"]}', layout='constrained'
     )
 
     velocity_axes = (axes[0, 0], axes[0, 1], axes[1, 0])
@@ -306,7 +304,7 @@ def plot_gait(h):
         ax.grid(True, alpha=0.3)
     axes[2, 0].set_xlabel('Simulation time [s]')
     axes[2, 1].set_xlabel('Simulation time [s]')
-    fig.suptitle(f'V7 walking: {h["gait"]} ({h["reason"]})')
+    fig.suptitle(f'V8 walking: {h["gait"]} ({h["reason"]})')
 
 
 def main():
