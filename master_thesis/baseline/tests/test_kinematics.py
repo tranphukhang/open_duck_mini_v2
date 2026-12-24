@@ -12,18 +12,16 @@
 
 import argparse
 import time
-from pathlib import Path
 
 import mujoco
 import numpy as np
 import torch
 
-from ..config import BaselineConfig
+from ..config import BaselineConfig, DEFAULT_SCENE_XML
 from ..kinematics import RobotKinematics
 
 
-ROOT = Path(__file__).resolve().parents[3]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 
 
 def tensor(cfg, values):
@@ -62,9 +60,8 @@ def random_configurations(cfg, kin, num_random=100):
 
 
 def contact_centers(cfg, fk):
-    # Center of the contact line is shifted along local foot Y.
-    delta = tensor(cfg, [cfg.zmp_lateral_offset, -cfg.zmp_lateral_offset])
-    return fk['feet_pos'] + fk['feet_rot'][..., :, 1] * delta[None, :, None]
+    # V8 contact-line centers are the foot sites themselves.
+    return fk['feet_pos']
 
 
 def mujoco_reference(model, kin, q, cfg):
@@ -77,7 +74,6 @@ def mujoco_reference(model, kin, q, cfg):
             'contact_pos', 'J_body', 'J_feet', 'J_contact'
         )
     }
-    delta = np.array([cfg.zmp_lateral_offset, -cfg.zmp_lateral_offset])
 
     for qi in q.cpu().numpy():
         data.qpos[:] = qi
@@ -88,7 +84,7 @@ def mujoco_reference(model, kin, q, cfg):
 
         p_feet = data.site_xpos[kin.site_ids].copy()
         R_feet = data.site_xmat[kin.site_ids].reshape(2, 3, 3).copy()
-        p_contact = p_feet + R_feet[:, :, 1] * delta[:, None]
+        p_contact = p_feet.copy()
 
         reference['body_pos'].append(data.xpos[kin.base_id].copy())
         reference['body_rot'].append(data.xmat[kin.base_id].reshape(3, 3).copy())
