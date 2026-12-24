@@ -59,11 +59,13 @@
         <mesh file="L3_hip_pitch.STL" inertia="convex" />
         <mesh file="L4_knee.STL" inertia="convex" />
         <mesh file="L5_ankle.STL" inertia="convex" />
+        <mesh name="L5_foot_bottom_tpu" file="L5_foot_bottom_tpu.STL" inertia="convex" maxhullvert="64" />
         <mesh file="R1_hip_yaw.STL" inertia="convex" />
         <mesh file="R2_hip_roll.STL" inertia="convex" />
         <mesh file="R3_hip_pitch.STL" inertia="convex" />
         <mesh file="R4_knee.STL" inertia="convex" />
         <mesh file="R5_ankle.STL" inertia="convex" />
+        <mesh name="R5_foot_bottom_tpu" file="R5_foot_bottom_tpu.STL" inertia="convex" maxhullvert="64" />
     </asset>
     <actuator>
         <!-- Left leg -->
@@ -123,7 +125,7 @@
                                 <inertial pos="0.02466 -0.01107 -0.00067" mass="0.07524"
                                           fullinertia="6.744262e-5 1.874828e-5 6.060986e-5 1.588400e-6 5.674000e-8 -6.670000e-9" />
                                 <geom type="mesh" class="visual" mesh="L5_ankle" mass="0" />
-                                <geom name="left_foot_collision" type="mesh" class="collision" mesh="L5_ankle" />
+                                <geom name="left_foot_collision" type="mesh" class="collision" mesh="L5_foot_bottom_tpu" />
                                 <site name="L6_new" pos="0.0390098 -0.012165 0.0078964" euler="0 -100 -90" />
                             </body>
                         </body>
@@ -161,7 +163,7 @@
                                 <inertial pos="0.02467 0.01107 0.00061" mass="0.07524"
                                           fullinertia="6.744262e-5 1.874828e-5 6.060986e-5 -1.588400e-6 -5.674000e-8 -6.670000e-9" />
                                 <geom type="mesh" class="visual" mesh="R5_ankle" mass="0" />
-                                <geom name="right_foot_collision" type="mesh" class="collision" mesh="R5_ankle" />
+                                <geom name="right_foot_collision" type="mesh" class="collision" mesh="R5_foot_bottom_tpu" />
                                 <site name="R6_new" pos="0.0390324 0.012165 0.0079004" euler="0 -100 90" />
                             </body>
                         </body>
