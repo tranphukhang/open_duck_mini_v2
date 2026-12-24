@@ -5,18 +5,16 @@
 # python -m master_thesis.baseline.tests.test_actuator_interface --no-plot
 
 import argparse
-from pathlib import Path
 
 import mujoco
 import numpy as np
 import torch
 
-from ..config import BaselineConfig
+from ..config import BaselineConfig, DEFAULT_SCENE_XML
 from ..actuator_interface import ActuatorInterface
 
 
-ROOT = Path(__file__).resolve().parents[3]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 
 
 def make_actuator(cfg):
