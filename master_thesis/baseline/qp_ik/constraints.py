@@ -15,13 +15,6 @@ class ConstraintBuilder:
         if cfg.ik_max_joint_speed <= 0:
             raise ValueError('Invalid joint speed limit')
 
-        # Offset from L6_new/R6_new to the center of the contact line.
-        # Positive local Y for the left foot, negative for the right foot.
-        self.line_offset = self._tensor([
-            cfg.contact_line_lateral_offset,
-            -cfg.contact_line_lateral_offset
-        ])
-
     def _tensor(self, value):
         return torch.as_tensor(
             value, device=self.device, dtype=self.dtype
@@ -45,10 +38,7 @@ class ConstraintBuilder:
 
         # 1. Center of each contact line in the planning frame.
         R = fk['feet_rot']
-        y_axis = R[..., :, 1]
-        line_center = fk['feet_pos'] + (
-            self.line_offset[None, :, None] * y_axis
-        )
+        line_center = fk['feet_pos']
 
         # 2. Geometric Jacobian at the line center.
         J_line = self.kin.point_jacobians(
