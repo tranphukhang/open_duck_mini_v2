@@ -9,21 +9,19 @@
 
 import argparse
 import time
-from pathlib import Path
 
 import mujoco
 import numpy as np
 import torch
 
-from ..config import BaselineConfig
+from ..config import BaselineConfig, DEFAULT_SCENE_XML
 from ..controller import BaselineController
 from ..reference_frame import FrameTransform
 from ..rotation_utils import quat_to_matrix
 from ..planner.contact_scheduler import ContactScheduler
 
 
-ROOT = Path(__file__).resolve().parents[3]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 GAITS = (
     'forward', 'backward', 'side-left',
     'side-right', 'yaw-left', 'yaw-right'
