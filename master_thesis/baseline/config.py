@@ -1,5 +1,10 @@
 from dataclasses import dataclass
+from pathlib import Path
 import torch
+
+
+DEFAULT_SCENE_XML = (Path(__file__).resolve().parents[2]
+                     / "xmls" / "scene_flat_terrain_v8.xml")
 
 
 @dataclass(frozen=True)
@@ -20,12 +25,9 @@ class BaselineConfig:
     first_swing_height: float = 0.012
     swing_height: float = 0.0075
 
-    # ZMP reference offset from L6_new/R6_new along local foot Y [m]
-    zmp_lateral_offset: float = 0.00175
-
     # LIPM-MPC parameters
     gravity: float = 9.81                 # [m/s^2]
-    lipm_com_height: float = 0.18         # [m]
+    lipm_com_height: float = 0.1871354    # [m], settled V8 home CoM height
     lipm_prediction_steps: int = 30      # N
 
     # LIPM-MPC cost weights
@@ -49,9 +51,6 @@ class BaselineConfig:
 
     # Joint velocity limit [rad/s]
     ik_max_joint_speed: float = 5.0
-
-    # Contact-line center offset from L6_new/R6_new along local foot Y [m]
-    contact_line_lateral_offset: float = 0.00175
 
     # Initial standing and command ramp [ticks]
     stand_ticks: int = 20
