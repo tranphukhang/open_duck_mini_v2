@@ -55,27 +55,16 @@ def smooth(s):
 def test_foot_anchors(cfg):
     zmp = ZMPGenerator(cfg, 2)
     p = tensor(cfg, HOME).repeat(2, 1, 1)
-    d = cfg.zmp_lateral_offset
     yaw = tensor(cfg, [[0.0, 0.0], [math.pi / 2, -math.pi / 2]])
 
-    expected = tensor(cfg, [
-        [[0.0, 0.065 + d], [0.0, -0.065 - d]],
-        [[-d, 0.065], [-d, -0.065]],
-    ])
+    expected = p[:, :, :2].clone()
     check(zmp.foot_anchors(p, yaw), expected)
-    print('PASS: foot-local ZMP offsets and yaw rotation')
+    print('PASS: ZMP anchors at contact sites, no offset')
 
 
 def analytical_anchors(cfg, feet_pos, feet_yaw):
-    # Independent scalar calculation of the two ZMP anchors.
-    p = feet_pos[:, :, :2].clone()
-    for i in range(p.shape[0]):
-        for j in range(2):
-            d = cfg.zmp_lateral_offset if j == 0 else -cfg.zmp_lateral_offset
-            theta = float(feet_yaw[i, j])
-            p[i, j, 0] -= d * math.sin(theta)
-            p[i, j, 1] += d * math.cos(theta)
-    return p
+    # Independent XY projection of the two contact sites.
+    return feet_pos[:, :, :2].clone()
 
 
 def test_six_gaits(cfg, variable_timing=False):
