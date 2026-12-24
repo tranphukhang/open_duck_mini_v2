@@ -67,7 +67,7 @@ def test_analytical(cfg, solver):
 
 
 def make_random_problems(cfg, num_cases=1000):
-    """Random positive-definite QPs with V7 dimensions.
+    """Random positive-definite QPs with V8 dimensions.
 
     16 variables, 5 or 10 equality rows and 10 bounded joints.
     Inactive equality rows are padded with zeros.

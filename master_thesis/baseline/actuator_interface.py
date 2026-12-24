@@ -16,7 +16,7 @@ from .kinematics import RobotKinematics
 
 
 class ActuatorInterface:
-    """CPU MuJoCo/BAM interface for one V7 robot."""
+    """CPU MuJoCo/BAM interface for one V8 robot."""
 
     ANKLE_NAMES = ('L_ankle', 'R_ankle')
     BAM_REQUIRED_VERSION = '1.2.0'
@@ -176,9 +176,9 @@ class ActuatorInterface:
         a = self.act_ids
 
         if not np.all(m.actuator_forcelimited[a]):
-            raise ValueError('V7 requires actuator force limits')
+            raise ValueError('V8 requires actuator force limits')
         if np.any(m.actuator_ctrllimited[a]):
-            raise ValueError('V7 motors must not use control limits')
+            raise ValueError('V8 motors must not use control limits')
 
         np.testing.assert_allclose(
             m.actuator_forcerange[a, 0], -self.torque_limit,
@@ -253,7 +253,7 @@ class ActuatorInterface:
         }
 
     def print_info(self):
-        print('ACTUATOR CONFIGURATION - V7')
+        print('ACTUATOR CONFIGURATION - V8')
         print('BAM motor:', self.cfg.bam_motor_name)
         print('BAM model:', self.cfg.bam_model_name.upper())
         print('Voltage:', self.cfg.bam_voltage, 'V')

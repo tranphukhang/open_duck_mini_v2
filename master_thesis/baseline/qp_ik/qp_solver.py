@@ -190,7 +190,7 @@ class BatchedQPSolver:
 
     @torch.no_grad()
     def solve(self, H, g, C, lower, upper):
-        """Solve a batch of V7 QPs and return solutions and diagnostics."""
+        """Solve a batch of V8 QPs and return solutions and diagnostics."""
         H = self._tensor(H)
         g = self._tensor(g)
         C = self._tensor(C)

@@ -18,7 +18,7 @@ class RobotKinematics:
         self.dtype = cfg.dtype
 
         if model.nq != 17 or model.nv != 16:
-            raise ValueError('Expected V7 model with nq=17 and nv=16')
+            raise ValueError('Expected V8 model with nq=17 and nv=16')
 
         # Resolve names from the compiled MuJoCo model once.
         def get_id(obj_type, name):
@@ -49,7 +49,7 @@ class RobotKinematics:
         qpos_addresses = [int(model.jnt_qposadr[j]) for j in self.joint_ids]
         dof_addresses = [int(model.jnt_dofadr[j]) for j in self.joint_ids]
         if qpos_addresses != list(range(7, 17)) or dof_addresses != list(range(6, 16)):
-            raise ValueError('Unexpected V7 joint ordering')
+            raise ValueError('Unexpected V8 joint ordering')
 
         for j in self.joint_ids:
             if int(model.jnt_type[j]) != int(mujoco.mjtJoint.mjJNT_HINGE):
