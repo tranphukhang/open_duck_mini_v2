@@ -36,12 +36,6 @@ class ZMPGenerator:
             (num_envs,), -1, device=self.device, dtype=torch.long
         )
 
-        # Foot order: left = 0, right = 1.
-        self.delta = torch.tensor(
-            [cfg.zmp_lateral_offset, -cfg.zmp_lateral_offset],
-            device=self.device, dtype=self.dtype
-        )
-
     @staticmethod
     def smooth(s):
         return 3.0 * s.square() - 2.0 * s.pow(3)
@@ -80,10 +74,10 @@ class ZMPGenerator:
             values = getattr(self, name)
             values[ids] = change.points_to_new(values[ids])
 
-        # Timing, phase flags and foot-local delta remain unchanged.
+        # Timing and phase flags remain unchanged.
 
     def foot_anchors(self, feet_pos, feet_yaw):
-        """Calculate the ZMP anchor of each foot in the planning frame.
+        """The contact site itself is the ZMP anchor in the planning frame.
 
         feet_pos: [N, 2, 3]
         feet_yaw: [N, 2]
@@ -101,12 +95,8 @@ class ZMPGenerator:
         if yaw.shape != (self.num_envs, 2):
             raise ValueError('Invalid feet_yaw shape')
 
-        # Rotate the local offset [0, delta_j] by foot yaw.
-        dx = -self.delta * torch.sin(yaw)
-        dy =  self.delta * torch.cos(yaw)
-        offset = torch.stack([dx, dy], dim=-1)
-
-        return p[:, :, :2] + offset
+        # L6_new/R6_new are already the contact-line centers.
+        return p[:, :, :2]
 
     def update(self, phase, feet_pos, feet_yaw):
         """Update the reference ZMP once per control tick."""
