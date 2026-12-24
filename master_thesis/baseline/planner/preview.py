@@ -112,18 +112,10 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
 
     # Current committed feet and the already latched landing of this step.
     feet_xy = planner.swing.feet_pos[:, :, :2].clone()
-    feet_yaw = planner.swing.feet_yaw.clone()
     land_xy = planner.swing.land_pos[:, :2]
-    land_yaw = planner.swing.land_yaw
     old_swing = current_swing
-    offset = planner.zmp.delta[None, :]
-
-    def anchors():
-        delta = torch.stack([-offset * torch.sin(feet_yaw),
-                              offset * torch.cos(feet_yaw)], dim=-1)
-        return feet_xy + delta
-
-    step_anchors = [anchors()]
+    # Each contact-site XY is already the ZMP anchor.
+    step_anchors = [feet_xy]
     future_steps = (H + S - 1) // S
 
     for j in range(1, future_steps + 1):
@@ -132,8 +124,7 @@ def zmp_reference_preview(planner, H, phase, phase_preview, step_offset,
         commit = active0 & (start <= stop_at)
         mask = commit[:, None] & (foot_ids == old_swing[:, None])
         feet_xy = torch.where(mask[..., None], land_xy[:, None, :], feet_xy)
-        feet_yaw = torch.where(mask, land_yaw[:, None], feet_yaw)
-        step_anchors.append(anchors())
+        step_anchors.append(feet_xy)
 
         # Future landing pose from the integral at the next touchdown.
         # All future RL actions are zero, just like the original preview.
