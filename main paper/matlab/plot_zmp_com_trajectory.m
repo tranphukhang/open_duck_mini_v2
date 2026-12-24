@@ -6,11 +6,11 @@ clear; clc; close all;
 %% 1. Settings (edit here)
 case_name = 'scenario_1';
 time_range = [4.8 6.0];  % [start end] in s; [] = entire walking phase
-x_range = [];            % [xmin xmax] in mm; [] = automatic limits
-y_range = [-70 100];            % [ymin ymax] in mm; [] = automatic limits
-relative_x = false;       % true: shift the common X origin to zero
-use_common_x = true;      % true: all Y curves vs planned CoM X
-                          % false: each curve uses its own X coordinate
+x_range = [];            % [xmin xmax] in m; [] = automatic limits
+y_range = [-0.07 0.10];  % [ymin ymax] in m; [] = automatic limits
+relative_x = false;      % true: shift the common X origin to zero
+use_common_x = true;     % true: all Y curves vs planned CoM X
+                         % false: each curve uses its own X coordinate
 
 %% 2. Read control CSV
 script_dir = fileparts(mfilename('fullpath'));
@@ -32,15 +32,16 @@ if ~isempty(time_range)
         'time_range must be [start end] or [].');
     idx = idx & t >= time_range(1)-1e-8 & t <= time_range(2)+1e-8;
 end
-assert(nnz(idx) >= 2, 'Not enough walking samples in selected interval.');
+assert(nnz(idx) >= 2, ...
+    'Not enough walking samples in selected interval.');
 
-%% 3. Extract positions (m -> mm)
-x_ref = 1000 * D.zmp_ref_x(idx);
-y_ref = 1000 * D.zmp_ref_y(idx);
-x_zmp = 1000 * D.zmp_x(idx);
-y_zmp = 1000 * D.zmp_y(idx);
-x_com = 1000 * D.com_ref_x(idx);
-y_com = 1000 * D.com_ref_y(idx);
+%% 3. Extract positions (m)
+x_ref = D.zmp_ref_x(idx);
+y_ref = D.zmp_ref_y(idx);
+x_zmp = D.zmp_x(idx);
+y_zmp = D.zmp_y(idx);
+x_com = D.com_ref_x(idx);
+y_com = D.com_ref_y(idx);
 
 if use_common_x
     x_ref = x_com;
@@ -61,8 +62,8 @@ plot(x_ref, y_ref, '--', 'Color',[0.20 0.20 0.20], 'LineWidth',1.5);
 plot(x_zmp, y_zmp, '-',  'Color',[0 0.4470 0.7410], 'LineWidth',1.5);
 plot(x_com, y_com, '-',  'Color',[1 0 0], 'LineWidth',1.5);
 
-xlabel('x (mm)');
-ylabel('y (mm)');
+xlabel('Position X (m)');
+ylabel('Position Y (m)');
 legend('Reference ZMP','Planned ZMP','Planned CoM', ...
     'Location','best','Orientation','vertical', ...
     'FontName','Arial','FontSize',12);
