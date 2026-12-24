@@ -10,12 +10,11 @@
 import argparse
 import math
 from dataclasses import replace
-from pathlib import Path
 
 import mujoco
 import torch
 
-from ..config import BaselineConfig
+from ..config import BaselineConfig, DEFAULT_SCENE_XML
 from ..velocity_command import VelocityCommand
 from ..planner.motion_planner import MotionPlanner
 from ..planner.contact_scheduler import ContactScheduler
@@ -24,8 +23,7 @@ from ..kinematics import RobotKinematics
 from ..pose_reference import PoseReference
 
 
-ROOT = Path(__file__).resolve().parents[3]
-XML = ROOT / 'xmls' / 'scene_flat_terrian_v7.xml'
+XML = DEFAULT_SCENE_XML
 GAITS = (
     'forward', 'backward', 'side-left',
     'side-right', 'yaw-left', 'yaw-right'
@@ -77,12 +75,15 @@ def test_lateral_scaling(cfg, kin):
 
     # Command-based nominal displacement.
     displacement = tensor(cfg, [[0.03, 0.01], [0.03, 0.01]])
-    center = h['feet_pos'][0, :, :2].mean(dim=0) + displacement
-    p_nom = h['body_pos'][0, :2] + displacement
+    def rotate_home(p):
+        return p[0] * x_axis + p[1] * y_axis
+
+    center = rotate_home(h['feet_pos'][0, :, :2].mean(dim=0)) + displacement
+    p_nom = rotate_home(h['body_pos'][0, :2]) + displacement
 
     # CoM-derived body position differs by 20 mm longitudinally
     # and 40 mm laterally from the command-based nominal position.
-    com_xy = h['com_pos'][0, :2] + displacement + 0.02*x_axis + 0.04*y_axis
+    com_xy = rotate_home(h['com_pos'][0, :2]) + displacement + 0.02*x_axis + 0.04*y_axis
     feet_pos = h['feet_pos'].expand(2, -1, -1)
     feet_yaw = h['feet_yaw'] + yaw[:, None]
 
@@ -173,12 +174,11 @@ def test_six_gaits(cfg, kin):
 
         p_before = raw['body_pos_ref'][:, :2]
         p_after = out['body_pos_ref'][:, :2]
-        p_nom = h['body_pos'][0, :2] + (
-            plan['center_xy_ref'] - ref.home_center_xy
-        )
         yaw = plan['yaw_ref']
         x_axis = torch.stack([torch.cos(yaw), torch.sin(yaw)], dim=-1)
         y_axis = torch.stack([-torch.sin(yaw), torch.cos(yaw)], dim=-1)
+        offset = h['body_pos'][0, :2] - ref.home_center_xy
+        p_nom = plan['center_xy_ref'] + offset[0] * x_axis + offset[1] * y_axis
 
         dx_before = ((p_before - p_nom) * x_axis).sum(dim=-1)
         dx_after = ((p_after - p_nom) * x_axis).sum(dim=-1)
