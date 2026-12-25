@@ -19,7 +19,7 @@ class BaselineConfig:
 
     # Default gait timing [ticks]
     default_step_ticks: int = 10
-    default_dsp_ticks: int = 2
+    default_dsp_ticks: int = 3
 
     # Swing foot clearance [m]
     first_swing_height: float = 0.012
