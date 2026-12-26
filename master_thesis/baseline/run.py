@@ -117,6 +117,14 @@ def measure(model, data, measurement_data, base_id, jac_com,
     return com, v_nominal, tilt, forces
 
 
+def body_roll_pitch(rotation):
+    """Extract ZYX roll and pitch from a body rotation matrix."""
+    return np.array([
+        np.arctan2(rotation[2, 1], rotation[2, 2]),
+        np.arcsin(np.clip(-rotation[2, 0], -1.0, 1.0)),
+    ])
+
+
 def run_gait(cfg, gait, speed, duration, stop_time, headless):
     model = mujoco.MjModel.from_xml_path(str(XML))
     data = mujoco.MjData(model)
@@ -141,10 +149,21 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
                        atol=1e-12, rtol=0.0):
         raise RuntimeError('Incorrect initial home velocity')
 
-    # Separate measurement data keeps diagnostics outside the control loop.
+    # Separate measurement data avoids modifying physics state.
     measurement_data = mujoco.MjData(model)
     jac_com = np.zeros((3, model.nv))
     base_id = controller.kinematics.base_id
+
+    # The V8 IMU site is aligned with base_link.
+    gyro_id = model.sensor('imu_ang_vel').id
+    if int(model.sensor_dim[gyro_id]) != 3:
+        raise RuntimeError('Expected a three-axis gyro')
+    gyro_adr = int(model.sensor_adr[gyro_id])
+
+    # Ideal attitude measurement from MuJoCo, with native IMU gyro.
+    # Initialize after mj_forward, including the case stand_ticks = 0.
+    measured_rp = body_roll_pitch(data.xmat[base_id].reshape(3, 3))
+    measured_gyro = data.sensordata[gyro_adr:gyro_adr+3].copy()
     floor_id = model.geom('floor').id
     foot_ids = [model.geom('left_foot_collision').id,
                 model.geom('right_foot_collision').id]
@@ -158,10 +177,12 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
     history = {
         'time': [], 'command': [], 'velocity': [], 'com': [],
         'tilt': [], 'forces': [], 'controller_ms': [],
+        'roll_pitch': [], 'roll_pitch_ref': [], 'angular_velocity': [],
     }
     reason = 'completed'
 
-    def record(vref, nominal_yaw, elapsed_ms):
+    def record(vref, nominal_yaw, elapsed_ms, roll_pitch_ref=None):
+        nonlocal measured_rp, measured_gyro
         com, velocity, tilt, forces = measure(
             model, data, measurement_data, base_id, jac_com,
             nominal_yaw, floor_id, foot_ids
@@ -173,6 +194,19 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
         history['tilt'].append(tilt)
         history['forces'].append(forces)
         history['controller_ms'].append(elapsed_ms)
+
+        # Measurements at the end of this tick are used at the start
+        # of the next control tick; no additional 50 Hz sample delay.
+        measured_rp = body_roll_pitch(
+            measurement_data.xmat[base_id].reshape(3, 3)
+        )
+        measured_gyro = data.sensordata[gyro_adr:gyro_adr+3].copy()
+        history['roll_pitch'].append(measured_rp.copy())
+        history['angular_velocity'].append(measured_gyro.copy())
+        history['roll_pitch_ref'].append(
+            np.zeros(2) if roll_pitch_ref is None
+            else np.asarray(roll_pitch_ref).copy()
+        )
         return tilt
 
     print(f'\nRUN {gait}: speed={speed:g}; stand={standing_time:g}s; duration={duration:g}s')
@@ -198,7 +232,11 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
                 target = command if stop_tick is None or k < stop_tick else np.zeros(3)
 
                 t0 = time.perf_counter()
-                out = controller.step(target[None, :])
+                out = controller.step(
+                    target[None, :],
+                    roll_pitch=measured_rp[None, :],
+                    angular_velocity=measured_gyro[None, :]
+                )
                 if cfg.device.startswith('cuda'):
                     import torch
                     torch.cuda.synchronize(cfg.device)
@@ -214,7 +252,8 @@ def run_gait(cfg, gait, speed, duration, stop_time, headless):
 
                 vref = controller.command.current()[0].cpu().numpy()
                 yaw = float(controller.world_yaw()[0])
-                tilt = record(vref, yaw, elapsed_ms)
+                rp_ref = out['roll_pitch_ref'][0].cpu().numpy()
+                tilt = record(vref, yaw, elapsed_ms, rp_ref)
 
                 if not np.isfinite(data.qpos).all() or not np.isfinite(data.qvel).all():
                     reason = 'non-finite simulation state'
@@ -251,6 +290,8 @@ def print_summary(h):
         print(f'Steady instantaneous RMSE: {np.sqrt(np.mean((actual-ref)**2)):.5f} {unit}')
 
     print(f'Max body tilt: {np.max(h["tilt"]):.3f} deg')
+    rp_norm = np.linalg.norm(h['roll_pitch_ref'], axis=1)
+    print(f'Max attitude reference norm: {np.degrees(rp_norm.max()):.3f} deg')
     if h['stop_time'] is not None and h['reason'] == 'completed':
         final = h['time'] >= h['time'][-1] - 1.0
         if final.any():
@@ -305,6 +346,25 @@ def plot_gait(h):
     axes[2, 0].set_xlabel('Simulation time [s]')
     axes[2, 1].set_xlabel('Simulation time [s]')
     fig.suptitle(f'V8 walking: {h["gait"]} ({h["reason"]})')
+
+    # Attitude feedback and the resulting PD reference.
+    fig_attitude, axes_attitude = plt.subplots(
+        2, 1, figsize=(10, 6), sharex=True,
+        num=f'V8 attitude - {h["gait"]}', layout='constrained'
+    )
+    for i, ax in enumerate(axes_attitude):
+        ax.plot(t, np.degrees(h['roll_pitch'][:, i]),
+                color='tab:blue', label='Measured')
+        ax.plot(t, np.degrees(h['roll_pitch_ref'][:, i]),
+                'r--', label='PD reference')
+        ax.axhline(0.0, color='gray', linewidth=0.8)
+        if h['stop_time'] is not None:
+            ax.axvline(h['stop_time'], color='black', linestyle=':', alpha=0.6)
+        ax.set_ylabel(('Roll [deg]', 'Pitch [deg]')[i])
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc='best')
+    axes_attitude[-1].set_xlabel('Simulation time [s]')
+    fig_attitude.suptitle(f'V8 attitude feedback: {h["gait"]}')
 
 
 def main():
