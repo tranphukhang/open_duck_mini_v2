@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+import math
 import torch
 
 
@@ -37,6 +38,13 @@ class BaselineConfig:
 
     # Scale the lateral deviation from the command-based body position
     body_lateral_scale: float = 0.5
+
+    # Attitude PD (roll, pitch)
+    attitude_kp: tuple = (1.0, 1.0)       # Dimensionless
+    attitude_kd: tuple = (0.04, 0.04)     # [s]
+    attitude_gyro_cutoff_hz: float = 8.0  # [Hz]
+    attitude_max_ref: float = math.radians(6.0)        # [rad], vector norm
+    attitude_max_ref_rate: float = math.radians(90.0) # [rad/s], vector norm
 
     # QP solver numerical settings
     qp_max_iterations: int = 32
@@ -79,6 +87,22 @@ class BaselineConfig:
             raise ValueError("Invalid startup timing")
         if self.closing_steps < 0 or self.zmp_stop_blend_ticks <= 0:
             raise ValueError("Invalid stopping timing")
+        for name, gains in (
+            ("attitude_kp", self.attitude_kp),
+            ("attitude_kd", self.attitude_kd),
+        ):
+            if len(gains) != 2 or any(
+                not math.isfinite(g) or g < 0.0 for g in gains
+            ):
+                raise ValueError(f"Invalid {name}")
+        if not 0.0 < self.attitude_gyro_cutoff_hz < self.control_hz / 2.0:
+            raise ValueError("Invalid attitude gyro cutoff frequency")
+        if (not math.isfinite(self.attitude_max_ref)
+                or self.attitude_max_ref <= 0.0):
+            raise ValueError("Invalid attitude reference limit")
+        if (not math.isfinite(self.attitude_max_ref_rate)
+                or self.attitude_max_ref_rate <= 0.0):
+            raise ValueError("Invalid attitude reference rate limit")
 
     @property
     def control_dt(self) -> float:
