@@ -186,7 +186,8 @@ def test_six_gaits(cfg, model, kin):
         motion = mpc.update(plan['zmp_preview'], plan['velocity_xy_preview'])
         pose = pose_builder.compute(
             motion['com_xy_ref'], plan['center_xy_ref'], plan['yaw_ref'],
-            plan['feet_pos_ref'], plan['feet_yaw_ref']
+            plan['feet_pos_ref'], plan['feet_yaw_ref'],
+            roll_pitch_ref=torch.zeros_like(motion['com_xy_ref'])
         )
         contact = plan['phase']['contact']
         q = ik.current()

@@ -155,7 +155,6 @@ class BaselineController:
             plan['feet_pos_ref'],
             plan['feet_yaw_ref'],
             body_position_correction=body_position_correction,
-            frame_yaw_world=frame_yaw_world,
             roll_pitch_ref=roll_pitch_ref
         )
 

@@ -1,6 +1,3 @@
-# Windows PowerShell: use the verified BAM 1.2.0 overlay if needed:
-# $env:PYTHONPATH = "$PWD\.bam12_deps;$env:PYTHONPATH"
-#
 # Run one gait with MuJoCo viewer:
 # python -m master_thesis.baseline.run --gait forward
 #

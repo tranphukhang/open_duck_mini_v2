@@ -55,7 +55,8 @@ def test_home(cfg, kin):
     out = ref.compute(
         h['com_pos'][:, :2],
         h['feet_pos'][:, :, :2].mean(dim=1),
-        [0.0], h['feet_pos'], h['feet_yaw']
+        [0.0], h['feet_pos'], h['feet_yaw'],
+        roll_pitch_ref=[[0.0, 0.0]]
     )
 
     check(out['body_pos_ref'], h['body_pos'])
@@ -89,7 +90,8 @@ def test_lateral_scaling(cfg, kin):
 
     for scale in (0.0, 0.5, 1.0):
         ref = PoseReference(replace(cfg, body_lateral_scale=scale), kin)
-        out = ref.compute(com_xy, center, yaw, feet_pos, feet_yaw)
+        out = ref.compute(com_xy, center, yaw, feet_pos, feet_yaw,
+                          roll_pitch_ref=torch.zeros_like(com_xy))
         expected_xy = p_nom + 0.02*x_axis + scale*0.04*y_axis
 
         check(out['body_pos_ref'][:, :2], expected_xy)
@@ -118,13 +120,15 @@ def test_body_correction(cfg, kin):
         yaw, h['feet_pos'], h['feet_yaw'] + yaw[:, None]
     )
 
-    baseline = ref.compute(*inputs)
-    zero = ref.compute(*inputs, body_position_correction=[[0, 0, 0]])
+    baseline = ref.compute(*inputs, roll_pitch_ref=torch.zeros_like(inputs[0]))
+    zero = ref.compute(*inputs, roll_pitch_ref=torch.zeros_like(inputs[0]),
+                       body_position_correction=[[0, 0, 0]])
     for name in baseline:
         check(zero[name], baseline[name])
 
     # Local correction [2, 3, 4] mm at yaw 90 deg -> [-3, 2, 4] mm.
-    corrected = ref.compute(*inputs, body_position_correction=[[0.002, 0.003, 0.004]])
+    corrected = ref.compute(*inputs, roll_pitch_ref=torch.zeros_like(inputs[0]),
+                       body_position_correction=[[0.002, 0.003, 0.004]])
     expected = tensor(cfg, [[-0.003, 0.002, 0.004]])
     check(corrected['body_pos_ref'] - baseline['body_pos_ref'], expected)
 
@@ -169,8 +173,8 @@ def test_six_gaits(cfg, kin):
             motion['com_xy_ref'], plan['center_xy_ref'], plan['yaw_ref'],
             plan['feet_pos_ref'], plan['feet_yaw_ref']
         )
-        raw = unscaled.compute(*inputs)
-        out = ref.compute(*inputs)
+        raw = unscaled.compute(*inputs, roll_pitch_ref=torch.zeros_like(inputs[0]))
+        out = ref.compute(*inputs, roll_pitch_ref=torch.zeros_like(inputs[0]))
 
         p_before = raw['body_pos_ref'][:, :2]
         p_after = out['body_pos_ref'][:, :2]
