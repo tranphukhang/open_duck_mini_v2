@@ -7,6 +7,7 @@ from .velocity_command import VelocityCommand
 from .planner.motion_planner import MotionPlanner
 from .lipm_mpc import LIPMMPC
 from .pose_reference import PoseReference
+from .attitude_pd import AttitudePD
 from .qp_ik.weighted_qp_ik import WeightedQPIK
 
 
@@ -37,6 +38,7 @@ class BaselineController:
             initial_com_xy=self.home['com_pos'][0, :2],
             num_envs=num_envs
         )
+        self.attitude_pd = AttitudePD(cfg, num_envs)
         self.pose_reference = PoseReference(cfg, self.kinematics)
         self.ik = WeightedQPIK(cfg, self.kinematics, num_envs)
 
@@ -57,6 +59,7 @@ class BaselineController:
         self.command.reset(ids)
         self.planner.reset(ids)
         self.mpc.reset(ids)
+        self.attitude_pd.reset(ids)
         self.ik.reset(ids)
         self.tick[ids] = 0
 
@@ -91,10 +94,17 @@ class BaselineController:
     @torch.no_grad()
     def step(self, target_velocity, proposed_step_ticks=None,
              landing_correction=None, height_correction=None,
-             body_position_correction=None, return_prediction=False):
+             body_position_correction=None, return_prediction=False,
+             *, roll_pitch, angular_velocity,
+             attitude_kp=None, attitude_kd=None,
+             attitude_residual=None):
         """Calculate one control tick (50 Hz).
 
         target_velocity: [N, 3] = [vx, vy, wz] in nominal body frame.
+        roll_pitch: [N, 2], measured roll and pitch [rad].
+        angular_velocity: [N, 3], measured body-frame gyro [rad/s].
+        attitude_kp, attitude_kd: optional absolute gain overrides.
+        attitude_residual: optional roll/pitch residual [rad].
         Optional corrections are reserved for future RL experiments.
         The method does not advance MuJoCo physics.
         All returned references use the frame at the beginning of this tick.
@@ -106,6 +116,16 @@ class BaselineController:
         # All returned intermediate results use this same frame.
         frame_origin_world = self.frame.origin_world.clone()
         frame_yaw_world = self.frame.yaw_world.clone()
+
+        # Attitude reference from the measured body attitude and gyro.
+        # ZYX roll/pitch are unchanged by a yaw-only frame rebase.
+        roll_pitch_ref = self.attitude_pd.step(
+            roll_pitch,
+            angular_velocity,
+            kp=attitude_kp,
+            kd=attitude_kd,
+            residual=attitude_residual
+        )
 
         # 1. Velocity command and ramp.
         self.command.set_target(target_velocity)
@@ -135,7 +155,8 @@ class BaselineController:
             plan['feet_pos_ref'],
             plan['feet_yaw_ref'],
             body_position_correction=body_position_correction,
-            frame_yaw_world=frame_yaw_world
+            frame_yaw_world=frame_yaw_world,
+            roll_pitch_ref=roll_pitch_ref
         )
 
         # 5. Solve Weighted QP-IK using the contact phase at tick k.
@@ -170,6 +191,7 @@ class BaselineController:
             # Intermediate results for logging and future RL integration.
             'planner': plan,
             'mpc': motion,
+            'roll_pitch_ref': roll_pitch_ref,
             'pose': pose,
             'ik': ik_out,
         }
