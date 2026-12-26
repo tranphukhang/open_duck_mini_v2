@@ -1,6 +1,13 @@
 from collections import deque
 from importlib.metadata import distribution, PackageNotFoundError
 from pathlib import Path
+import sys
+
+# Prefer the local BAM 1.2.0 installation for master_thesis.
+# This changes the import path only in the current Python process.
+_bam_overlay = Path(__file__).resolve().parents[2] / '.bam12_deps'
+if (_bam_overlay / 'bam' / '__init__.py').is_file():
+    sys.path.insert(0, str(_bam_overlay))
 
 import bam
 
