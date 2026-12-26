@@ -40,10 +40,28 @@ class PoseReference:
              zero, zero, one,
         ], dim=-1).reshape(*yaw.shape, 3, 3)
 
+    @staticmethod
+    def rotation_yx(roll_pitch):
+        """Construct R_y(pitch) R_x(roll) for ZYX Euler angles."""
+        roll, pitch = roll_pitch.unbind(dim=-1)
+
+        cr = torch.cos(roll)
+        sr = torch.sin(roll)
+        cp = torch.cos(pitch)
+        sp = torch.sin(pitch)
+        zero = torch.zeros_like(roll)
+
+        return torch.stack([
+            cp,       sp * sr,   sp * cr,
+            zero,     cr,       -sr,
+            -sp,      cp * sr,   cp * cr,
+        ], dim=-1).reshape(*roll.shape, 3, 3)
+
     def compute(self, com_xy_ref, center_xy_ref, yaw_ref,
                 feet_pos_ref, feet_yaw_ref,
                 body_position_correction=None,
-                frame_yaw_world=None):
+                frame_yaw_world=None,
+                roll_pitch_ref=None):
         """Construct body and foot references for Weighted QP-IK.
 
         All inputs correspond to the next control tick k+1.
@@ -54,6 +72,7 @@ class PoseReference:
         feet_yaw_ref: [N, 2]
         body_position_correction: optional [N, 3], in nominal body frame
         frame_yaw_world: optional [N], current planning frame yaw in world
+        roll_pitch_ref: optional [N, 2], absolute roll/pitch reference [rad]
         """
         com_xy = self._tensor(com_xy_ref)
         center_xy = self._tensor(center_xy_ref)
@@ -101,9 +120,19 @@ class PoseReference:
         z_ref = self.home_body_pos[2].expand(N, 1)
         body_pos_ref = torch.cat([p_xy_ref, z_ref], dim=-1)
 
-        # 5. Body orientation follows the nominal heading.
+        # 5. Body orientation: nominal yaw and attitude PD reference.
         R_yaw = self.rotation_z(yaw)
-        body_rot_ref = R_yaw @ self.home_body_rot
+
+        if roll_pitch_ref is None:
+            # Preserve the home reference for standalone nominal tests.
+            body_rot_ref = R_yaw @ self.home_body_rot
+        else:
+            rp = self._tensor(roll_pitch_ref)
+            if rp.shape != (N, 2):
+                raise ValueError('Invalid roll/pitch reference shape')
+
+            # ZYX: R_z(yaw) R_y(pitch_ref) R_x(roll_ref).
+            body_rot_ref = R_yaw @ self.rotation_yx(rp)
 
         # Optional body position correction for future RL experiments.
         # Zero correction reproduces the model-based baseline.
