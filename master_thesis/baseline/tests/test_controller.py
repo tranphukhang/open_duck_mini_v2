@@ -47,6 +47,18 @@ def gait_targets(cfg):
     ])
 
 
+def nominal_step(controller, targets, **kwargs):
+    """Offline nominal test with ideal zero-angle/gyro measurements."""
+    gyro = torch.zeros_like(targets)
+
+    return controller.step(
+        targets,
+        roll_pitch=gyro[:, :2],
+        angular_velocity=gyro,
+        **kwargs
+    )
+
+
 def test_six_gaits_and_stop(cfg, model):
     N = 6
     controller = BaselineController(cfg, model, N)
@@ -62,7 +74,7 @@ def test_six_gaits_and_stop(cfg, model):
     max_bound = 0.0
 
     for k in range(total_ticks):
-        out = controller.step(targets if k < stop_tick else zero)
+        out = nominal_step(controller, targets if k < stop_tick else zero)
         assert bool(out['success'].all()), f'QP-IK failed at tick {k}'
         assert out['q_nom'].shape == (N, 17)
         assert out['joint_pos_ref'].shape == (N, 10)
@@ -126,7 +138,7 @@ def test_step_finished(cfg, model):
     durations = torch.tensor([9, 10, 11], device=cfg.device, dtype=torch.long)
 
     for k in range(33):
-        out = controller.step(targets, proposed_step_ticks=durations)
+        out = nominal_step(controller, targets, proposed_step_ticks=durations)
         assert bool(out['success'].all())
 
         expected = (k + 1) % durations == 0
@@ -148,7 +160,7 @@ def test_partial_reset(cfg, model):
 
     # Ensure both environments have already changed their frames.
     for _ in range(17):
-        out = controller.step(targets)
+        out = nominal_step(controller, targets)
         assert bool(out['success'].all())
 
     q_before = controller.ik.current()
@@ -183,6 +195,71 @@ def test_partial_reset(cfg, model):
     print('PASS: independent controller reset')
 
 
+def test_attitude_feedback(cfg, model):
+    controller = BaselineController(cfg, model, 2)
+    targets = tensor(cfg, [[0.0, 0.0, 0.0]] * 2)
+
+    # Use small angles to avoid activating amplitude/rate limits.
+    angles = tensor(cfg, [[0.004, -0.003], [-0.005, 0.002]])
+    gyro = torch.zeros_like(targets)
+    kp = tensor(cfg, [[0.5, 0.75], [1.25, 0.2]])
+    kd = tensor(cfg, [[0.02, 0.03], [0.04, 0.01]])
+    residual = tensor(cfg, [[0.001, -0.001], [0.002, 0.001]])
+
+    out = controller.step(
+        targets,
+        roll_pitch=angles,
+        angular_velocity=gyro,
+        attitude_kp=kp,
+        attitude_kd=kd,
+        attitude_residual=residual
+    )
+    assert bool(out['success'].all())
+
+    # Independent analytical expectation: zero gyro/filter at reset.
+    expected = -kp * angles + residual
+    check(out['roll_pitch_ref'], expected)
+
+    # Recover Euler ZYX angles from the actual QP-IK orientation reference.
+    R = out['pose']['body_rot_ref']
+    actual = torch.stack([
+        torch.atan2(R[:, 2, 1], R[:, 2, 2]),
+        torch.asin(-R[:, 2, 0]),
+    ], dim=-1)
+    check(actual, expected)
+
+    yaw = torch.atan2(R[:, 1, 0], R[:, 0, 0])
+    check(yaw, out['planner']['yaw_ref'])
+
+    # Populate derivative filter state, then reset one environment.
+    gyro = tensor(cfg, [[0.03, -0.02, 0.01],
+                        [-0.01, 0.04, -0.02]])
+    out = controller.step(
+        targets,
+        roll_pitch=angles,
+        angular_velocity=gyro,
+        attitude_kp=kp,
+        attitude_kd=kd,
+        attitude_residual=residual
+    )
+    assert bool(out['success'].all())
+
+    ref_before = controller.attitude_pd.reference.clone()
+    rate_before = controller.attitude_pd.filtered_rate.clone()
+
+    controller.reset([0])
+
+    check(controller.attitude_pd.reference[0],
+          torch.zeros_like(ref_before[0]))
+    check(controller.attitude_pd.filtered_rate[0],
+          torch.zeros_like(rate_before[0]))
+
+    check(controller.attitude_pd.reference[1], ref_before[1])
+    check(controller.attitude_pd.filtered_rate[1], rate_before[1])
+
+    print('PASS: attitude PD, RL corrections, QP-IK reference and independent reset')
+
+
 def sync(cfg):
     if torch.device(cfg.device).type == 'cuda':
         torch.cuda.synchronize(cfg.device)
@@ -211,10 +288,11 @@ def benchmark(cfg, model, num_envs, iterations=50):
 
     # Warm up the control modules.
     for _ in range(10):
-        out = controller.step(targets)
+        out = nominal_step(controller, targets)
         assert bool(out['success'].all())
 
     if profile:
+        instrument(controller.attitude_pd, 'step', 'Attitude PD')
         instrument(controller.planner, 'update', 'Planner')
         instrument(controller.mpc, 'update', 'LIPM-MPC')
         instrument(controller.pose_reference, 'compute', 'Pose reference')
@@ -225,7 +303,7 @@ def benchmark(cfg, model, num_envs, iterations=50):
     for _ in range(iterations):
         sync(cfg)
         start = time.perf_counter()
-        out = controller.step(targets)
+        out = nominal_step(controller, targets)
         sync(cfg)
         samples.append((time.perf_counter() - start) * 1000)
         assert bool(out['success'].all())
@@ -253,6 +331,7 @@ def main():
     test_six_gaits_and_stop(cfg, model)
     test_step_finished(cfg, model)
     test_partial_reset(cfg, model)
+    test_attitude_feedback(cfg, model)
     print('ALL CONTROLLER TESTS PASSED')
 
     if not args.no_benchmark:
