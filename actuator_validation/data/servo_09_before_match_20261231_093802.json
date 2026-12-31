@@ -1,0 +1,15 @@
+{
+    "kp": 32,
+    "kd": 32,
+    "ki": 0,
+    "mode": 0,
+    "torque_enable": 0,
+    "acceleration": 0,
+    "eeprom_lock": 1,
+    "voltage": 82,
+    "temperature": 33,
+    "status": 0,
+    "maximum_velocity": 68,
+    "maximum_acceleration": 50,
+    "acceleration_multiplier": 1
+}

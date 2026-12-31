@@ -1,0 +1,220 @@
+{
+    "timestamp": "20261231_093520",
+    "port": "COM3",
+    "baudrate": 1000000,
+    "servo_id": 9,
+    "model_number": 777,
+    "ping_error": 0,
+    "registers": {
+        "firmware_major": {
+            "address": 0,
+            "raw": 3,
+            "comm_result": 0,
+            "error": 0
+        },
+        "firmware_minor": {
+            "address": 1,
+            "raw": 10,
+            "comm_result": 0,
+            "error": 0
+        },
+        "id": {
+            "address": 5,
+            "raw": 9,
+            "comm_result": 0,
+            "error": 0
+        },
+        "min_angle": {
+            "address": 9,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "max_angle": {
+            "address": 11,
+            "raw": 4095,
+            "comm_result": 0,
+            "error": 0
+        },
+        "max_temperature": {
+            "address": 13,
+            "raw": 70,
+            "comm_result": 0,
+            "error": 0
+        },
+        "max_voltage": {
+            "address": 14,
+            "raw": 82,
+            "comm_result": 0,
+            "error": 0
+        },
+        "min_voltage": {
+            "address": 15,
+            "raw": 40,
+            "comm_result": 0,
+            "error": 0
+        },
+        "max_torque": {
+            "address": 16,
+            "raw": 1000,
+            "comm_result": 0,
+            "error": 0
+        },
+        "phase": {
+            "address": 18,
+            "raw": 12,
+            "comm_result": 0,
+            "error": 0
+        },
+        "protection_flags": {
+            "address": 19,
+            "raw": 44,
+            "comm_result": 0,
+            "error": 0
+        },
+        "kp": {
+            "address": 21,
+            "raw": 32,
+            "comm_result": 0,
+            "error": 0
+        },
+        "kd": {
+            "address": 22,
+            "raw": 32,
+            "comm_result": 0,
+            "error": 0
+        },
+        "ki": {
+            "address": 23,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "deadzone_positive": {
+            "address": 26,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "deadzone_negative": {
+            "address": 27,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "protection_current": {
+            "address": 28,
+            "raw": 500,
+            "comm_result": 0,
+            "error": 0
+        },
+        "angle_resolution": {
+            "address": 30,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "position_offset": {
+            "address": 31,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "mode": {
+            "address": 33,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "torque_enable": {
+            "address": 40,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "acceleration": {
+            "address": 41,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "goal_speed": {
+            "address": 46,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "torque_limit": {
+            "address": 48,
+            "raw": 1000,
+            "comm_result": 0,
+            "error": 0
+        },
+        "eeprom_lock": {
+            "address": 55,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "present_voltage": {
+            "address": 62,
+            "raw": 82,
+            "comm_result": 0,
+            "error": 0
+        },
+        "temperature": {
+            "address": 63,
+            "raw": 33,
+            "comm_result": 0,
+            "error": 0
+        },
+        "status": {
+            "address": 65,
+            "raw": 0,
+            "comm_result": 0,
+            "error": 0
+        },
+        "moving_speed_threshold": {
+            "address": 80,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "firmware_dt_ms": {
+            "address": 81,
+            "raw": 20,
+            "comm_result": 0,
+            "error": 0
+        },
+        "speed_unit_coefficient": {
+            "address": 82,
+            "raw": 50,
+            "comm_result": 0,
+            "error": 0
+        },
+        "minimum_velocity": {
+            "address": 83,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        },
+        "maximum_velocity": {
+            "address": 84,
+            "raw": 68,
+            "comm_result": 0,
+            "error": 0
+        },
+        "maximum_acceleration": {
+            "address": 85,
+            "raw": 50,
+            "comm_result": 0,
+            "error": 0
+        },
+        "acceleration_multiplier": {
+            "address": 86,
+            "raw": 1,
+            "comm_result": 0,
+            "error": 0
+        }
+    }
+}

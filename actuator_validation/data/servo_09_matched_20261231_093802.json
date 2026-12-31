@@ -1,0 +1,39 @@
+{
+    "servo_id": 9,
+    "before": {
+        "kp": 32,
+        "kd": 32,
+        "ki": 0,
+        "mode": 0,
+        "torque_enable": 0,
+        "acceleration": 0,
+        "eeprom_lock": 1,
+        "voltage": 82,
+        "temperature": 33,
+        "status": 0,
+        "maximum_velocity": 68,
+        "maximum_acceleration": 50,
+        "acceleration_multiplier": 1
+    },
+    "after": {
+        "kp": 32,
+        "kd": 0,
+        "ki": 0,
+        "mode": 0,
+        "torque_enable": 0,
+        "acceleration": 0,
+        "eeprom_lock": 1,
+        "voltage": 82,
+        "temperature": 33,
+        "status": 0,
+        "maximum_velocity": 68,
+        "maximum_acceleration": 50,
+        "acceleration_multiplier": 1
+    },
+    "m5": {
+        "kp": 32.0,
+        "initial_voltage": 8.2,
+        "profile_acceleration": 7.669903939428206,
+        "identified_max_velocity": 5.1109355980623965
+    }
+}
